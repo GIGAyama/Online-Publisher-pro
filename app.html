@@ -109,10 +109,11 @@ const Rb = ({
 }, r));
 const runGAS = async (funcName, ...args) => {
   let retryCount = 0;
-  const maxRetries = 3;
+  const maxRetries = funcName === 'analyzeEssayWithGemini' ? 1 : 3;
   const tokenArgIndexes = {
     uploadIllustration: 2,
     saveOrSubmitDraft: 2,
+    saveTeacherReview: 2,
     getDraftList: 1,
     addGalleryComment: 2,
     setGeminiApiKey: 1,
@@ -255,6 +256,13 @@ const getAdjustedCorrections = (baseText, currentContent, items) => {
   } catch (error) {
     return safeItems;
   }
+};
+const AI_MARK = '【AI】';
+const plainComment = item => String(item && item.comment || '').replace(AI_MARK, '');
+const pendingItems = draft => parseCorrectionData(draft?.correction, draft?.content).items.filter(c => c && c.status === 'pending');
+const visibleCorrectionKey = (raw, content) => {
+  const parsed = parseCorrectionData(raw, content);
+  return JSON.stringify(getAdjustedCorrections(parsed.baseText, content, parsed.items).filter(c => c && c.status !== 'pending').map(c => [c.id, c.start, c.end, c.comment, c.status]));
 };
 const getDiffElements = (oldText, newText) => {
   if (!oldText || !newText || typeof window.diff_match_patch !== 'function') {
@@ -404,14 +412,12 @@ const parseToPages = (title, className, name, text, settings, includeHeader = tr
             hangCount++;
           }
         } else {
-          if (noEnd.includes(line[line.length - 1].char)) {
+          if (noEnd.includes(line[line.length - 1].char) || i < chars.length && noStart.includes(chars[i])) {
             const kicked = line.pop();
-            pushLine(line);
-            line = [kicked];
-            continue;
-          }
-          if (i < chars.length && noStart.includes(chars[i])) {
-            const kicked = line.pop();
+            line.push({
+              char: '',
+              idx: null
+            });
             pushLine(line);
             line = [kicked];
             continue;
@@ -734,11 +740,24 @@ const DiffViewer = ({
     className: "absolute bottom-5 w-full left-0 text-center text-sm text-slate-500 font-sans tracking-widest"
   }, "- \u5DEE\u5206 -")));
 };
+const MARK_STYLES = {
+  active: {
+    cell: 'bg-rose-50 cursor-pointer hover:bg-rose-100 transition-colors',
+    line: 'w-[3px] rounded-full bg-rose-500'
+  },
+  resolved: {
+    cell: 'bg-rose-50 cursor-pointer hover:bg-rose-100 transition-colors',
+    line: 'w-[3px] rounded-full bg-emerald-500'
+  },
+  pending: {
+    cell: 'bg-amber-50 cursor-pointer hover:bg-amber-100 transition-colors',
+    line: 'w-0 border-r-[3px] border-dotted border-amber-700'
+  }
+};
 const CharCell = React.memo(({
   charObj,
   isSelected,
-  showCorrection,
-  isResolved,
+  correction,
   onClickCorrection,
   onMouseDown,
   onMouseEnter,
@@ -747,15 +766,8 @@ const CharCell = React.memo(({
   overflowText
 }) => {
   const idx = charObj.idx;
-  let bgClass = '';
-  let afterElement = null;
-  if (isSelected) bgClass = 'bg-yellow-200/60';else if (showCorrection) {
-    bgClass = 'bg-rose-50 cursor-pointer hover:bg-rose-100 transition-colors';
-    const color = isResolved ? 'bg-emerald-500' : 'bg-rose-500';
-    afterElement = React.createElement("div", {
-      className: `absolute top-0 right-[2px] bottom-0 w-[3px] rounded-full ${color} pointer-events-none`
-    });
-  }
+  const mark = correction ? MARK_STYLES[correction.status] || MARK_STYLES.active : null;
+  const bgClass = isSelected ? 'bg-yellow-200/60' : mark ? mark.cell : '';
   return React.createElement("div", {
     className: `${cellSize} flex items-center justify-center border-b border-green-700/30 last:border-b-green-700/70 text-slate-800 vertical-rl leading-none relative transition-colors ${bgClass}`,
     "data-idx": idx !== null ? idx : undefined,
@@ -766,21 +778,28 @@ const CharCell = React.memo(({
       if (idx !== null && onMouseEnter) onMouseEnter(idx);
     },
     onClick: e => {
-      if (showCorrection && onClickCorrection) {
+      if (correction && onClickCorrection) {
         e.stopPropagation();
-        onClickCorrection();
+        onClickCorrection(correction);
       }
     }
   }, React.createElement("span", {
     style: {
       fontSize: '14pt'
     }
-  }, charObj.char), afterElement, isLineEnd && overflowText && React.createElement("div", {
+  }, charObj.char), mark && !isSelected && React.createElement("div", {
+    className: `absolute top-0 right-[2px] bottom-0 ${mark.line} pointer-events-none`
+  }), isLineEnd && overflowText && React.createElement("div", {
     className: "absolute top-[100%] left-1/2 -translate-x-1/2 whitespace-nowrap vertical-rl text-[0.7em] mt-[0.1em] pointer-events-none"
   }, overflowText));
 }, (prev, next) => {
-  return prev.charObj.char === next.charObj.char && prev.charObj.idx === next.charObj.idx && prev.isSelected === next.isSelected && prev.showCorrection === next.showCorrection && prev.isResolved === next.isResolved && prev.isLineEnd === next.isLineEnd && prev.overflowText === next.overflowText && prev.cellSize === next.cellSize;
+  return prev.charObj.char === next.charObj.char && prev.charObj.idx === next.charObj.idx && prev.isSelected === next.isSelected && prev.correction === next.correction && prev.isLineEnd === next.isLineEnd && prev.overflowText === next.overflowText && prev.cellSize === next.cellSize;
 });
+const MARK_ORDER = {
+  active: 0,
+  pending: 1,
+  resolved: 2
+};
 const GenkoPaper = ({
   draft,
   settings,
@@ -798,7 +817,7 @@ const GenkoPaper = ({
   } = settings;
   const isHigh = charsPerLine === 20;
   const cellSize = isHigh ? 'w-[2.4rem] h-[2.4rem] text-[1.4rem]' : 'w-[3.0rem] h-[3.0rem] text-[1.7rem]';
-  const safeCorrections = getSafeArray(corrections);
+  const shownCorrections = useMemo(() => getSafeArray(corrections).filter(c => c && (isTeacher || c.status !== 'resolved' && c.status !== 'pending')).sort((a, b) => (MARK_ORDER[a.status] || 0) - (MARK_ORDER[b.status] || 0)), [corrections, isTeacher]);
   const paperRef = useRef(null);
   useEffect(() => {
     if (!isTeacher) return;
@@ -899,22 +918,18 @@ const GenkoPaper = ({
       const e = Math.max(dragState.start, dragState.end);
       if (idx >= s && idx <= e) isSelected = true;
     }
-    let correction = null;
-    if (idx !== null && safeCorrections.length > 0) correction = safeCorrections.find(c => idx >= c.start && idx < c.end);
-    const isResolved = correction?.status === 'resolved';
-    const showCorrection = correction && (isTeacher || !isResolved);
+    const correction = idx === null ? undefined : shownCorrections.find(c => idx >= c.start && idx < c.end);
     const isLineEnd = cIdx === charsPerLine - 1;
     const overflowText = isLineEnd && line.length > charsPerLine ? line.slice(charsPerLine).map(c => c.char).join('') : '';
     return React.createElement(CharCell, {
       key: cIdx,
       charObj: charObj,
       isSelected: isSelected,
-      showCorrection: showCorrection,
-      isResolved: isResolved,
+      correction: correction,
       cellSize: cellSize,
       isLineEnd: isLineEnd,
       overflowText: overflowText,
-      onClickCorrection: correction ? () => onClickCorrection(correction) : undefined,
+      onClickCorrection: onClickCorrection,
       onMouseDown: onCharMouseDown,
       onMouseEnter: onCharMouseEnter
     });
@@ -1590,15 +1605,15 @@ const StudentView = ({
   }, []);
   const handleResolveCorrection = async () => {
     if (!selectedCor) return;
-    let parsedCorrections = parseCorrectionData(draft.correction, draft.content);
-    const newItems = getSafeArray(parsedCorrections.items).map(c => c.id === selectedCor.id ? {
+    const parsed = parseCorrectionData(draft.correction, draft.content);
+    const newItems = getSafeArray(parsed.items).map(c => c.id === selectedCor.id ? {
       ...c,
       status: 'resolved'
     } : c);
     const updatedDraft = {
       ...draft,
       correction: JSON.stringify({
-        baseText: draft.content,
+        baseText: parsed.baseText,
         items: newItems
       })
     };
@@ -2013,7 +2028,27 @@ const StudentView = ({
     className: "space-y-4"
   }, React.createElement("div", {
     className: "p-4 bg-orange-50 border border-orange-200 rounded-xl text-slate-800 font-medium leading-relaxed"
-  }, selectedCor.comment.replace('【AI】', '')), React.createElement("button", {
+  }, plainComment(selectedCor)), isLocked ? React.createElement("p", {
+    className: "pt-2 leading-loose text-sm font-bold text-slate-600"
+  }, isCompleted ? React.createElement(React.Fragment, null, "\u3053\u306E", React.createElement(Rb, {
+    t: "\u4F5C\u54C1",
+    r: "\u3055\u304F\u3072\u3093"
+  }), "\u306F", React.createElement(Rb, {
+    t: "\u5B8C\u4E86",
+    r: "\u304B\u3093\u308A\u3087\u3046"
+  }), "\u3057\u3066\u3044\u307E\u3059\u3002") : React.createElement(React.Fragment, null, React.createElement(Rb, {
+    t: "\u5148\u751F",
+    r: "\u305B\u3093\u305B\u3044"
+  }), "\u304C\u300C", React.createElement(Rb, {
+    t: "\u518D\u63D0\u51FA",
+    r: "\u3055\u3044\u3066\u3044\u3057\u3085\u3064"
+  }), "\u300D\u3067", React.createElement(Rb, {
+    t: "\u8FD4",
+    r: "\u304B\u3048"
+  }), "\u3059\u3068\u3001", React.createElement(Rb, {
+    t: "\u76F4",
+    r: "\u306A\u304A"
+  }), "\u305B\u308B\u3088\u3046\u306B\u306A\u308A\u307E\u3059\u3002")) : React.createElement("button", {
     onClick: handleResolveCorrection,
     className: "w-full pt-5 pb-3 leading-loose bg-emerald-500 text-white font-bold rounded-xl hover:bg-emerald-600 transition-all active:scale-95 shadow-sm"
   }, React.createElement(Rb, {
@@ -2111,11 +2146,132 @@ const GalleryView = ({
     className: "absolute -top-3 -right-3 bg-rose-500 text-white text-xs font-bold w-7 h-7 flex items-center justify-center rounded-full shadow-md animate-pulse"
   }, getSafeArray(d.comments).length))))));
 };
+const AiReviewModal = ({
+  draft,
+  focusId,
+  onClose,
+  changeCorrection,
+  showToast
+}) => {
+  const content = draft.content || '';
+  const [rows, setRows] = useState(() => {
+    const parsed = parseCorrectionData(draft.correction, content);
+    return getAdjustedCorrections(parsed.baseText, content, parsed.items).filter(c => c && c.status === 'pending').map(c => {
+      const rewritten = content.slice(c.start, c.end) !== c.originalText;
+      return {
+        id: c.id,
+        start: c.start,
+        end: c.end,
+        quote: c.originalText,
+        comment: plainComment(c),
+        before: plainComment(c),
+        keep: !rewritten,
+        rewritten,
+        gone: !(c.end > c.start)
+      };
+    });
+  });
+  const focusRef = useRef(null);
+  useEffect(() => {
+    if (focusRef.current) focusRef.current.scrollIntoView({
+      block: 'center'
+    });
+  }, []);
+  const editRow = (id, patch) => setRows(prev => prev.map(r => r.id === id ? {
+    ...r,
+    ...patch
+  } : r));
+  const kept = rows.filter(r => r.keep);
+  const hasEmpty = kept.some(r => !r.comment.trim());
+  const save = status => changeCorrection(draft.id, items => items.flatMap(c => {
+    const row = c.status === 'pending' ? rows.find(r => r.id === c.id) : null;
+    if (!row) return [c];
+    if (!row.keep) return [];
+    return [{
+      ...c,
+      comment: AI_MARK + (row.comment.trim() || row.before),
+      status
+    }];
+  }), {
+    undoOnError: true
+  });
+  const handleRelease = () => {
+    onClose();
+    save('active').then(() => showToast(kept.length === 0 ? 'AIの案をすべて消しました' : `${kept.length} 件を児童に出しました` + (draft.status === 'submitted' ? '。\n書き直してもらうときは「再提出」を押してください' : ''), 'success')).catch(() => showToast('通信エラー: 児童に出せませんでした。もう一度お試しください', 'error'));
+  };
+  const handleLater = () => {
+    onClose();
+    if (rows.some(r => !r.keep || r.comment !== r.before)) save('pending').catch(() => showToast('通信エラー: 直した内容を保存できませんでした', 'error'));
+  };
+  const around = r => {
+    if (r.gone) return ['', r.quote, ''];
+    const oneLine = t => t.replace(/\n/g, ' ');
+    return [oneLine(content.slice(Math.max(0, r.start - 15), r.start)), content.slice(r.start, r.end), oneLine(content.slice(r.end, r.end + 15))];
+  };
+  return React.createElement(Modal, {
+    isOpen: true,
+    onClose: handleLater,
+    title: "AI\u306E\u6848\u3092\u78BA\u304B\u3081\u308B",
+    maxWidth: "max-w-2xl"
+  }, React.createElement("div", {
+    className: "space-y-4"
+  }, React.createElement("p", {
+    className: "text-sm font-bold text-slate-700 leading-relaxed"
+  }, "AI\u304C\u4F5C\u3063\u305F\u6848\u3067\u3059\u3002\u307E\u3061\u304C\u3063\u3066\u3044\u308B\u3053\u3068\u3082\u3042\u308A\u307E\u3059\u3002\u3053\u3068\u3070\u3092\u76F4\u3057\u3001\u3044\u3089\u306A\u3044\u6848\u306F\u300C\u51FA\u3055\u306A\u3044\u300D\u306B\u3057\u3066\u304B\u3089\u3001\u5150\u7AE5\u306B\u51FA\u3057\u3066\u304F\u3060\u3055\u3044\u3002"), React.createElement("ul", {
+    className: "space-y-3"
+  }, rows.map((r, i) => {
+    const [before, quote, after] = around(r);
+    return React.createElement("li", {
+      key: r.id,
+      ref: r.id === focusId ? focusRef : null,
+      className: `rounded-xl border p-3 sm:p-4 ${r.id === focusId ? 'border-amber-500' : 'border-slate-200'} ${r.keep ? 'bg-white' : 'bg-slate-100'}`
+    }, React.createElement("div", {
+      className: "flex items-start justify-between gap-3"
+    }, React.createElement("p", {
+      className: "min-w-0 break-words leading-relaxed text-slate-600"
+    }, before, React.createElement("mark", {
+      className: "rounded bg-amber-100 px-0.5 font-bold text-slate-900"
+    }, quote), after), !r.gone && React.createElement("button", {
+      onClick: () => editRow(r.id, {
+        keep: !r.keep
+      }),
+      "aria-pressed": !r.keep,
+      className: `shrink-0 rounded-lg border px-3 py-1.5 text-sm font-bold transition-all active:scale-95 ${r.keep ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100' : 'border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100'}`
+    }, r.keep ? '出さない' : 'もどす')), r.rewritten && React.createElement("p", {
+      className: "mt-1 text-sm font-bold text-slate-700"
+    }, "AI\u306B\u8AAD\u307E\u305B\u305F\u3042\u3068\u3067\u3001\u5150\u7AE5\u304C\u3053\u3053\u3092\u66F8\u304D\u76F4\u3057\u307E\u3057\u305F\u3002\u524D\u306E\u8A00\u8449\u306F\u300C", r.quote, "\u300D\u3067\u3059\u3002"), r.keep ? React.createElement("textarea", {
+      value: r.comment,
+      onChange: e => editRow(r.id, {
+        comment: e.target.value
+      }),
+      rows: 3,
+      "aria-label": `案 ${i + 1} のことば`,
+      className: "mt-2 w-full resize-y rounded-lg border border-slate-300 bg-slate-50 p-3 leading-relaxed text-slate-800 outline-none focus:border-rose-400 focus:bg-white focus:ring-2 focus:ring-rose-100"
+    }) : React.createElement("p", {
+      className: "mt-2 break-words leading-relaxed text-slate-600 line-through"
+    }, r.comment));
+  })), hasEmpty && React.createElement("p", {
+    role: "alert",
+    className: "text-sm font-bold text-rose-700"
+  }, "\u3053\u3068\u3070\u304C\u7A7A\u306E\u6848\u304C\u3042\u308A\u307E\u3059\u3002\u66F8\u304D\u3053\u3080\u304B\u3001\u300C\u51FA\u3055\u306A\u3044\u300D\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002"), React.createElement("div", {
+    className: "flex flex-col-reverse gap-3 border-t border-slate-100 pt-4 sm:flex-row"
+  }, React.createElement("button", {
+    onClick: handleLater,
+    className: "flex-1 rounded-xl bg-slate-200 py-3 font-bold text-slate-700 transition-all hover:bg-slate-300 active:scale-95"
+  }, "\u3042\u3068\u3067\u78BA\u304B\u3081\u308B"), React.createElement("button", {
+    onClick: handleRelease,
+    disabled: hasEmpty,
+    className: "flex-1 rounded-xl bg-rose-600 py-3 font-bold text-white shadow-sm transition-all hover:bg-rose-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+  }, kept.length > 0 ? `${kept.length} 件を児童に出す` : '案をすべて消す'))));
+};
 const TeacherView = ({
   db,
   settings,
   updateStatusOptimistic,
-  updateDraftInDB,
+  changeCorrection,
+  patchDraftInDB,
+  saveReview,
+  isBusy,
   onRefresh,
   selectedId,
   setSelectedId,
@@ -2168,6 +2324,9 @@ const TeacherView = ({
   });
   const [deleteConfirmInfo, setDeleteConfirmInfo] = useState(null);
   const [isShortcutModalOpen, setIsShortcutModalOpen] = useState(false);
+  const [aiReview, setAiReview] = useState(null);
+  const reviewingDraft = aiReview ? db.find(d => d.id === aiReview.draftId) : null;
+  const waitingCount = pendingItems(selectedDraft).length;
   const [confirmAction, setConfirmAction] = useState(null);
   useEffect(() => {
     if (selectedId) {
@@ -2180,7 +2339,8 @@ const TeacherView = ({
   }, [selectedId]);
   useEffect(() => {
     const handleKeyDown = e => {
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable || confirmAction) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable) return;
+      if (isBusy || confirmAction || aiReview || deleteConfirmInfo || correctionModal.isOpen) return;
       if (e.key === '?') {
         setIsShortcutModalOpen(prev => !prev);
         return;
@@ -2234,11 +2394,11 @@ const TeacherView = ({
           break;
         case 'c':
           e.preventDefault();
-          updateStatusOptimistic(selectedDraft.id, 'completed');
+          requestStatus(selectedDraft, 'completed');
           break;
         case 'r':
           e.preventDefault();
-          updateStatusOptimistic(selectedDraft.id, 'rework');
+          requestStatus(selectedDraft, 'rework');
           break;
         case 'v':
           e.preventDefault();
@@ -2261,7 +2421,7 @@ const TeacherView = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedDraft, filteredDrafts, checkedIds, previewMode, confirmAction]);
+  }, [selectedDraft, filteredDrafts, checkedIds, previewMode, isBusy, confirmAction, aiReview, deleteConfirmInfo, correctionModal.isOpen]);
   const toggleCheck = (e, id) => {
     e.stopPropagation();
     const newSet = new Set(checkedIds);
@@ -2288,46 +2448,40 @@ const TeacherView = ({
       end: idx
     } : prev);
   }, []);
-  const handleMouseUp = useCallback(() => {
+  const marksRef = useRef([]);
+  const handleMouseUp = useCallback(e => {
     setDragState(prev => {
-      if (prev.isDragging) {
-        setCorrectionModal({
-          isOpen: true,
-          text: ''
-        });
-        return {
-          ...prev,
-          isDragging: false
-        };
-      }
-      return prev;
+      if (!prev.isDragging) return prev;
+      const justClicked = e && e.type === 'mouseup' && prev.start === prev.end;
+      if (justClicked && marksRef.current.some(c => prev.start >= c.start && prev.start < c.end)) return {
+        isDragging: false,
+        start: null,
+        end: null
+      };
+      setCorrectionModal({
+        isOpen: true,
+        text: ''
+      });
+      return {
+        ...prev,
+        isDragging: false
+      };
     });
   }, []);
   const handleSaveCorrection = async () => {
     if (!selectedDraft || !correctionModal.text) return;
+    const start = Math.min(dragState.start, dragState.end);
+    const end = Math.max(dragState.start, dragState.end) + 1;
+    const comment = correctionModal.text;
     showLoading('添削を保存中...');
-    const displayStart = Math.min(dragState.start, dragState.end);
-    const displayEnd = Math.max(dragState.start, dragState.end) + 1;
-    const currentContent = selectedDraft.content || '';
-    let parsedCorrections = parseCorrectionData(selectedDraft.correction, currentContent);
-    const currentItems = getAdjustedCorrections(parsedCorrections.baseText, currentContent, parsedCorrections.items);
-    const originalText = currentContent.substring(displayStart, displayEnd);
-    currentItems.push({
+    const saving = changeCorrection(selectedDraft.id, (items, content) => [...items, {
       id: crypto.randomUUID(),
-      start: displayStart,
-      end: displayEnd,
-      comment: correctionModal.text,
-      originalText: originalText,
+      start,
+      end,
+      comment,
+      originalText: content.substring(start, end),
       status: 'active'
-    });
-    const updatedDraft = {
-      ...selectedDraft,
-      correction: JSON.stringify({
-        baseText: currentContent,
-        items: currentItems
-      })
-    };
-    updateDraftInDB(updatedDraft);
+    }]);
     setCorrectionModal({
       isOpen: false,
       text: ''
@@ -2338,7 +2492,7 @@ const TeacherView = ({
       end: null
     });
     try {
-      await runGAS('saveOrSubmitDraft', updatedDraft, false);
+      await saving;
       showToast('添削を保存しました', 'success');
     } catch (e) {
       showToast('通信エラー: 保存に失敗しました', 'error');
@@ -2347,69 +2501,57 @@ const TeacherView = ({
     }
   };
   const handleCorrectionClick = useCallback(cor => {
-    if (cor && selectedDraft) setDeleteConfirmInfo(cor);
-  }, [selectedDraft]);
+    if (!cor) return;
+    if (cor.status === 'pending') setAiReview({
+      draftId: selectedId,
+      focusId: cor.id
+    });else setDeleteConfirmInfo(cor);
+  }, [selectedId]);
   const executeDeleteCorrection = () => {
-    if (!deleteConfirmInfo) return;
-    const currentContent = selectedDraft.content || '';
-    let parsedCorrections = parseCorrectionData(selectedDraft.correction, currentContent);
-    let currentItems = getAdjustedCorrections(parsedCorrections.baseText, currentContent, parsedCorrections.items);
-    const newItems = currentItems.filter(c => c.id !== deleteConfirmInfo.id);
-    const updatedDraft = {
-      ...selectedDraft,
-      correction: JSON.stringify({
-        baseText: currentContent,
-        items: newItems
-      })
-    };
-    updateDraftInDB(updatedDraft);
+    if (!deleteConfirmInfo || !selectedDraft) return;
+    const targetId = deleteConfirmInfo.id;
     setDeleteConfirmInfo(null);
-    runGAS('saveOrSubmitDraft', updatedDraft, false).then(() => {
+    changeCorrection(selectedDraft.id, items => items.filter(c => c.id !== targetId), {
+      undoOnError: true
+    }).then(() => {
       showToast('添削を削除しました', 'success');
     }).catch(() => {
       showToast('削除の通信に失敗しました', 'error');
     });
+  };
+  const addAiProposals = async draft => {
+    const answers = getSafeArray(await runGAS('analyzeEssayWithGemini', draft.title, draft.class, draft.content));
+    const locate = content => answers.map(ai => ({
+      quote: String(ai.quote || ''),
+      comment: String(ai.comment || ''),
+      at: content.indexOf(ai.quote)
+    })).filter(ai => ai.quote && ai.comment && ai.at !== -1).map(ai => ({
+      id: crypto.randomUUID(),
+      start: ai.at,
+      end: ai.at + ai.quote.length,
+      comment: AI_MARK + ai.comment,
+      originalText: ai.quote,
+      status: 'pending'
+    }));
+    const count = locate(draft.content || '').length;
+    if (count === 0) return 0;
+    await changeCorrection(draft.id, (items, content) => [...items, ...locate(content).filter(ai => !items.some(c => c.status === 'pending' && c.start === ai.start && c.end === ai.end))]);
+    return count;
   };
   const handleAiCorrection = async () => {
     if (!selectedDraft) return;
     showLoading(React.createElement(React.Fragment, null, React.createElement(Rb, {
       t: "AI",
       r: "\u30A8\u30FC\u30A2\u30A4"
-    }), "\u304C\u6DFB\u524A\u4E2D..."));
+    }), "\u304C\u6848\u3092\u4F5C\u3063\u3066\u3044\u307E\u3059..."));
     try {
-      const resultItems = await runGAS('analyzeEssayWithGemini', selectedDraft.title, selectedDraft.class, selectedDraft.content);
-      if (!resultItems || resultItems.length === 0) {
-        showToast('修正提案はありませんでした', 'success');
+      if ((await addAiProposals(selectedDraft)) === 0) {
+        showToast('AIの案はありませんでした', 'success');
         return;
       }
-      const currentContent = selectedDraft.content || '';
-      let parsedCorrections = parseCorrectionData(selectedDraft.correction, currentContent);
-      let currentItems = getAdjustedCorrections(parsedCorrections.baseText, currentContent, parsedCorrections.items);
-      let addedCount = 0;
-      getSafeArray(resultItems).forEach(aiItem => {
-        const idx = currentContent.indexOf(aiItem.quote);
-        if (idx !== -1) {
-          currentItems.push({
-            id: crypto.randomUUID(),
-            start: idx,
-            end: idx + aiItem.quote.length,
-            comment: '【AI】' + aiItem.comment,
-            originalText: aiItem.quote,
-            status: 'active'
-          });
-          addedCount++;
-        }
+      setAiReview({
+        draftId: selectedDraft.id
       });
-      const updatedDraft = {
-        ...selectedDraft,
-        correction: JSON.stringify({
-          baseText: currentContent,
-          items: currentItems
-        })
-      };
-      updateDraftInDB(updatedDraft);
-      await runGAS('saveOrSubmitDraft', updatedDraft, false);
-      showToast(`${addedCount}件のAI提案を追加しました`, 'success');
     } catch (e) {
       showToast(e.message, 'error');
     } finally {
@@ -2420,88 +2562,93 @@ const TeacherView = ({
     if (checkedIds.size === 0) return showToast('一括添削する作品にチェックを入れてください', 'error');
     setConfirmAction({
       title: '一括AI添削の実行',
-      message: `選択した ${checkedIds.size} 件の作品すべてを、AIに添削させますか？\n（処理には数分かかる場合があります）`,
+      message: `選択した ${checkedIds.size} 件の作品を、AIに添削させますか？\n（処理には数分かかる場合があります）\n\nAIの案は、先生が確かめて「児童に出す」を押すまで、児童には見えません。`,
       btnText: '一括添削を開始',
-      btnColor: 'bg-amber-500 hover:bg-amber-600',
+      btnColor: 'bg-amber-700 hover:bg-amber-800',
       onConfirm: handleBulkAiCorrection
     });
   };
   const handleBulkAiCorrection = async () => {
-    showLoading(`一括AI添削中... (0/${checkedIds.size})`);
-    let successCount = 0;
-    let total = checkedIds.size;
-    let i = 0;
-    for (let id of checkedIds) {
-      i++;
-      const d = drafts.find(x => x.id === id);
-      if (d) {
-        showLoading(`一括AI添削中... (${i}/${total})\n${d.name}`);
-        try {
-          const resultItems = await runGAS('analyzeEssayWithGemini', d.title, d.class, d.content);
-          if (resultItems && resultItems.length > 0) {
-            const currentContent = d.content || '';
-            let parsedCorrections = parseCorrectionData(d.correction, currentContent);
-            let currentItems = getAdjustedCorrections(parsedCorrections.baseText, currentContent, parsedCorrections.items);
-            getSafeArray(resultItems).forEach(aiItem => {
-              const idx = currentContent.indexOf(aiItem.quote);
-              if (idx !== -1) {
-                currentItems.push({
-                  id: crypto.randomUUID(),
-                  start: idx,
-                  end: idx + aiItem.quote.length,
-                  comment: '【AI】' + aiItem.comment,
-                  originalText: aiItem.quote,
-                  status: 'active'
-                });
-              }
-            });
-            const updatedDraft = {
-              ...d,
-              correction: JSON.stringify({
-                baseText: currentContent,
-                items: currentItems
-              })
-            };
-            updateDraftInDB(updatedDraft);
-            await runGAS('saveOrSubmitDraft', updatedDraft, false);
-          }
-          successCount++;
-        } catch (e) {}
+    const targets = drafts.filter(d => checkedIds.has(d.id));
+    const failed = [];
+    let reason = '';
+    let made = 0;
+    for (let i = 0; i < targets.length; i++) {
+      showLoading(`一括AI添削中... (${i + 1}/${targets.length})\n${targets[i].name}`);
+      try {
+        if ((await addAiProposals(targets[i])) > 0) made++;
+      } catch (e) {
+        failed.push(targets[i].name || targets[i].title || '無題');
+        reason = e.message;
       }
     }
     hideLoading();
-    showToast(`${successCount} 件のAI添削が完了しました`, 'success');
+    const result = made > 0 ? `${made} 件の作品に、AIの案ができました。\n作品を開いて、確かめてから児童に出してください。` : 'AIの案ができた作品はありませんでした。';
+    if (failed.length === 0) {
+      showToast(result, 'success');
+      return;
+    }
+    setConfirmAction({
+      title: 'AIの案を作れなかった作品があります',
+      message: `${failed.length} 件: ${failed.join('、')}\n${reason}\n\n${result}`,
+      btnText: '分かりました',
+      btnColor: 'bg-slate-700 hover:bg-slate-800',
+      noCancel: true,
+      onConfirm: () => {}
+    });
+  };
+  const requestStatus = (draft, newStatus) => {
+    const waiting = pendingItems(draft).length;
+    if (waiting === 0) {
+      updateStatusOptimistic(draft.id, newStatus);
+      return;
+    }
+    setConfirmAction({
+      title: '確かめていないAIの案があります',
+      message: `AIの案 ${waiting} 件は、まだ児童に出していません。\nこのまま「${newStatus === 'completed' ? '完了' : '再提出'}」にすると、児童には見えません。`,
+      btnText: 'AIの案を確かめる',
+      btnColor: 'bg-amber-700 hover:bg-amber-800',
+      onConfirm: () => setAiReview({
+        draftId: draft.id
+      }),
+      otherText: newStatus === 'completed' ? 'このまま完了' : 'このまま返す',
+      onOther: () => updateStatusOptimistic(draft.id, newStatus)
+    });
   };
   const confirmBulkComplete = () => {
     if (checkedIds.size === 0) return;
+    const waiting = drafts.filter(d => checkedIds.has(d.id) && pendingItems(d).length > 0).length;
     setConfirmAction({
       title: '一括ステータス変更',
-      message: `選択した ${checkedIds.size} 件の作品をすべて「完了」ステータスに変更しますか？`,
+      message: `選択した ${checkedIds.size} 件の作品をすべて「完了」ステータスに変更しますか？` + (waiting > 0 ? `\n\nこのうち ${waiting} 件には、確かめていないAIの案が残っています（児童には見えません）。` : ''),
       btnText: '完了にする',
-      btnColor: 'bg-emerald-500 hover:bg-emerald-600',
+      btnColor: 'bg-emerald-700 hover:bg-emerald-800',
       onConfirm: handleBulkComplete
     });
   };
   const handleBulkComplete = async () => {
     showLoading('一括更新中...');
+    const targets = drafts.filter(d => checkedIds.has(d.id));
     let successCount = 0;
-    for (let id of checkedIds) {
-      const d = drafts.find(x => x.id === id);
-      if (d) {
-        const updatedDraft = {
-          ...d,
+    for (const d of targets) {
+      patchDraftInDB(d.id, {
+        status: 'completed'
+      });
+      try {
+        await saveReview(d.id, {
           status: 'completed'
-        };
-        updateDraftInDB(updatedDraft);
-        try {
-          await runGAS('saveOrSubmitDraft', updatedDraft, true);
-          successCount++;
-        } catch (e) {}
+        });
+        successCount++;
+      } catch (e) {
+        patchDraftInDB(d.id, {
+          status: d.status
+        });
       }
     }
+    const failedCount = targets.length - successCount;
     setCheckedIds(new Set());
     hideLoading();
-    showToast(`${successCount} 件を完了にしました`, 'success');
+    if (failedCount === 0) showToast(`${successCount} 件を完了にしました`, 'success');else showToast(`${successCount} 件を完了にしました。\n${failedCount} 件は通信エラーで変えられませんでした`, 'error');
   };
   const handleBulkPrint = () => {
     if (checkedIds.size === 0) return showToast('印刷する作品を選択してください', 'error');
@@ -2514,6 +2661,9 @@ const TeacherView = ({
     const parsed = parseCorrectionData(selectedDraft.correction, selectedDraft.content);
     return getAdjustedCorrections(parsed.baseText, selectedDraft.content, parsed.items);
   }, [selectedDraft?.correction, selectedDraft?.content]);
+  useEffect(() => {
+    marksRef.current = adjustedCorrections;
+  }, [adjustedCorrections]);
   return React.createElement("div", {
     className: "flex-1 flex bg-slate-100 no-print min-h-0"
   }, React.createElement("div", {
@@ -2645,7 +2795,12 @@ const TeacherView = ({
   }, d.title), parseCorrectionData(d.correction, d.content).baseText && parseCorrectionData(d.correction, d.content).baseText !== d.content && React.createElement("i", {
     className: "bi bi-file-diff text-blue-500",
     title: "\u5DEE\u5206\u3042\u308A"
-  }))))))), React.createElement("div", {
+  })), pendingItems(d).length > 0 && React.createElement("div", {
+    className: "mt-1.5 inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-800"
+  }, React.createElement("i", {
+    className: "bi bi-magic",
+    "aria-hidden": "true"
+  }), "AI\u306E\u6848 ", pendingItems(d).length, " \u4EF6")))))), React.createElement("div", {
     className: `${mobileDetailOpen ? 'flex' : 'hidden lg:flex'} flex-1 flex-col bg-slate-100/50 min-w-0`
   }, selectedDraft ? React.createElement(React.Fragment, null, React.createElement("div", {
     className: "lg:h-16 bg-white border-b border-slate-200 px-2 lg:px-6 py-2 lg:py-0 flex flex-wrap items-center justify-between gap-2 shadow-sm z-10 shrink-0"
@@ -2664,7 +2819,7 @@ const TeacherView = ({
   }, selectedDraft.class), " ", selectedDraft.name, " ", React.createElement("span", {
     className: "text-slate-300"
   }, "|"), " ", selectedDraft.title)), React.createElement("div", {
-    className: "flex gap-1 bg-slate-100 p-1 rounded-xl shrink-0"
+    className: "flex flex-wrap gap-1 bg-slate-100 p-1 rounded-xl max-w-full shrink-0"
   }, React.createElement("button", {
     onClick: () => setPreviewMode('genko'),
     className: `px-3 py-1.5 rounded-lg text-sm font-bold transition-all active:scale-95 ${previewMode === 'genko' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`
@@ -2694,14 +2849,25 @@ const TeacherView = ({
   }), " AI\u6DFB\u524A")), React.createElement("div", {
     className: "flex gap-2 shrink-0"
   }, React.createElement("button", {
-    onClick: () => updateStatusOptimistic(selectedDraft.id, 'rework'),
+    onClick: () => requestStatus(selectedDraft, 'rework'),
     className: "px-4 py-1.5 rounded-full text-sm font-bold border border-rose-500 text-rose-500 hover:bg-rose-50 hover:shadow-sm transition-all active:scale-95"
   }, "\u518D\u63D0\u51FA"), React.createElement("button", {
-    onClick: () => updateStatusOptimistic(selectedDraft.id, 'completed'),
+    onClick: () => requestStatus(selectedDraft, 'completed'),
     className: "px-4 py-1.5 rounded-full text-sm font-bold bg-emerald-500 text-white hover:bg-emerald-600 hover:shadow-md transition-all active:scale-95 flex items-center gap-1"
   }, React.createElement("i", {
     className: "bi bi-check-circle text-[16px]"
-  }), " \u5B8C\u4E86"))), React.createElement("div", {
+  }), " \u5B8C\u4E86"))), waitingCount > 0 && React.createElement("div", {
+    role: "status",
+    className: "bg-amber-50 border-b border-amber-200 px-3 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm font-bold text-amber-900 shrink-0"
+  }, React.createElement("span", null, React.createElement("i", {
+    className: "bi bi-magic mr-1.5",
+    "aria-hidden": "true"
+  }), "AI\u306E\u6848\u304C ", waitingCount, " \u4EF6\u3042\u308A\u307E\u3059\u3002\u307E\u3060\u5150\u7AE5\u306B\u306F\u898B\u3048\u3066\u3044\u307E\u305B\u3093\u3002"), React.createElement("button", {
+    onClick: () => setAiReview({
+      draftId: selectedDraft.id
+    }),
+    className: "px-5 py-1.5 rounded-full bg-amber-700 text-white hover:bg-amber-800 transition-all active:scale-95 shadow-sm"
+  }, "\u6848\u3092\u78BA\u304B\u3081\u308B")), React.createElement("div", {
     className: "flex-1 relative min-h-0 bg-slate-100/50 rounded-b-2xl"
   }, previewMode === 'genko' && React.createElement("div", {
     className: "absolute top-4 left-4 z-20 bg-white/90 backdrop-blur px-4 py-2 rounded-xl shadow-sm border border-slate-200 text-sm font-bold text-slate-500 flex items-center gap-2 pointer-events-none"
@@ -2770,7 +2936,7 @@ const TeacherView = ({
     className: "text-slate-700 font-bold"
   }, "\u4EE5\u4E0B\u306E\u6DFB\u524A\u30FB\u30B3\u30E1\u30F3\u30C8\u3092\u524A\u9664\u3057\u307E\u3059\u304B\uFF1F"), React.createElement("div", {
     className: "p-4 bg-orange-50 border border-orange-200 rounded-xl text-slate-800 font-medium leading-relaxed"
-  }, deleteConfirmInfo?.comment.replace('【AI】', '')), React.createElement("div", {
+  }, plainComment(deleteConfirmInfo)), React.createElement("div", {
     className: "flex gap-3 pt-4"
   }, React.createElement("button", {
     onClick: () => setDeleteConfirmInfo(null),
@@ -2789,16 +2955,27 @@ const TeacherView = ({
     className: "text-slate-700 font-bold leading-relaxed whitespace-pre-line"
   }, confirmAction?.message), React.createElement("div", {
     className: "flex gap-3 pt-4 border-t border-slate-100"
-  }, React.createElement("button", {
-    onClick: () => setConfirmAction(null),
+  }, !confirmAction?.noCancel && React.createElement("button", {
+    onClick: () => {
+      const other = confirmAction.onOther;
+      setConfirmAction(null);
+      if (other) other();
+    },
     className: "flex-1 py-3 bg-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-300 transition-all active:scale-95"
-  }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), React.createElement("button", {
+  }, confirmAction?.otherText || 'キャンセル'), React.createElement("button", {
     onClick: () => {
       confirmAction.onConfirm();
       setConfirmAction(null);
     },
     className: `flex-1 py-3 text-white font-bold rounded-xl transition-all active:scale-95 shadow-sm ${confirmAction?.btnColor || 'bg-emerald-500 hover:bg-emerald-600'}`
-  }, confirmAction?.btnText || "実行する")))), React.createElement(Modal, {
+  }, confirmAction?.btnText || "実行する")))), reviewingDraft && React.createElement(AiReviewModal, {
+    key: reviewingDraft.id,
+    draft: reviewingDraft,
+    focusId: aiReview.focusId,
+    onClose: () => setAiReview(null),
+    changeCorrection: changeCorrection,
+    showToast: showToast
+  }), React.createElement(Modal, {
     isOpen: isShortcutModalOpen,
     onClose: () => setIsShortcutModalOpen(false),
     title: "\u30AD\u30FC\u30DC\u30FC\u30C9\u30B7\u30E7\u30FC\u30C8\u30AB\u30C3\u30C8",
@@ -3287,7 +3464,7 @@ function App() {
               if (serverDraft.status !== activeDraft.status) {
                 if (serverDraft.status === 'completed') msg = '先生が作品を「完了」にしました！\nよくがんばりました！';else if (serverDraft.status === 'rework') msg = '先生から「再提出」で返却されました。\nコメントを確認して直してみましょう。';else if (serverDraft.status === 'submitted') msg = '作品が「提出済」になりました。';
                 isUpdated = true;
-              } else if (JSON.stringify(parseCorrectionData(serverDraft.correction, serverDraft.content)) !== JSON.stringify(parseCorrectionData(activeDraft.correction, activeDraft.content)) || (serverDraft.teacherCmt || '') !== (activeDraft.teacherCmt || '')) {
+              } else if (visibleCorrectionKey(serverDraft.correction, serverDraft.content) !== visibleCorrectionKey(activeDraft.correction, activeDraft.content) || (serverDraft.teacherCmt || '') !== (activeDraft.teacherCmt || '')) {
                 msg = '先生が添削・コメントを更新しました。\n確認してみましょう。';
                 isUpdated = true;
               }
@@ -3380,12 +3557,11 @@ function App() {
         hideLoading();
       }
     } else if (newMode === 'teacher') {
-      if (APP_CONTEXT.role === 'teacher') {
-        handleRefreshTeacher();
-        setMode('teacher');
-      } else {
+      if (APP_CONTEXT.role !== 'teacher') {
         showToast('先生用画面は、この学級を作成した先生だけが利用できます。', 'error');
+        return;
       }
+      if (await handleRefreshTeacher()) setMode('teacher');
     } else {
       if (newMode === 'student' && previewMode === 'diff') setPreviewMode('genko');
       setMode(newMode);
@@ -3448,28 +3624,86 @@ function App() {
       hideLoading();
     }
   };
-  const updateDraftInDB = useCallback(updatedDraft => {
-    setDb(prev => prev.map(d => d.id === updatedDraft.id ? updatedDraft : d));
+  const dbRef = useRef(db);
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+  const patchDraftInDB = useCallback((id, patch) => {
+    dbRef.current = dbRef.current.map(d => d.id === id ? {
+      ...d,
+      ...patch
+    } : d);
+    setDb(dbRef.current);
   }, []);
-  const updateTeacherStatusOptimistic = async (id, newStatus) => {
-    const targetDraft = db.find(d => d.id === id);
-    if (!targetDraft) return;
-    const oldStatus = targetDraft.status;
-    const optimisticDraft = {
-      ...targetDraft,
-      status: newStatus
+  const reviewWaitingRef = useRef(new Map());
+  const reviewPumpRef = useRef(null);
+  const saveReview = useCallback((id, changes) => new Promise((resolve, reject) => {
+    const waiting = reviewWaitingRef.current;
+    const entry = waiting.get(id) || {
+      changes: {},
+      callers: []
     };
-    updateDraftInDB(optimisticDraft);
+    Object.assign(entry.changes, changes);
+    entry.callers.push({
+      resolve,
+      reject
+    });
+    waiting.set(id, entry);
+    if (reviewPumpRef.current) return;
+    reviewPumpRef.current = (async () => {
+      while (waiting.size > 0) {
+        const [nextId, next] = waiting.entries().next().value;
+        waiting.delete(nextId);
+        try {
+          const res = await runGAS('saveTeacherReview', nextId, next.changes);
+          if (!res || res.status !== 'success') throw new Error(res && res.message || '保存できませんでした');
+          next.callers.forEach(c => c.resolve(res));
+        } catch (e) {
+          next.callers.forEach(c => c.reject(e));
+        }
+      }
+      reviewPumpRef.current = null;
+    })();
+  }), []);
+  const changeCorrection = useCallback((id, edit, {
+    undoOnError = false
+  } = {}) => {
+    const draft = dbRef.current.find(d => d.id === id);
+    if (!draft) return Promise.reject(new Error('作品が見つかりません。'));
+    const content = draft.content || '';
+    const parsed = parseCorrectionData(draft.correction, content);
+    const items = edit(getAdjustedCorrections(parsed.baseText, content, parsed.items), content);
+    const correction = JSON.stringify({
+      baseText: content,
+      items
+    });
+    patchDraftInDB(id, {
+      correction
+    });
+    return saveReview(id, {
+      correction
+    }).catch(e => {
+      const now = dbRef.current.find(d => d.id === id);
+      if (undoOnError && now && now.correction === correction) patchDraftInDB(id, {
+        correction: draft.correction
+      });
+      throw e;
+    });
+  }, [patchDraftInDB, saveReview]);
+  const updateTeacherStatusOptimistic = async (id, newStatus) => {
+    const target = dbRef.current.find(d => d.id === id);
+    if (!target) return;
+    patchDraftInDB(id, {
+      status: newStatus
+    });
     showToast(`「${newStatus === 'completed' ? '完了' : '再提出'}」にしました`);
     try {
-      const res = await runGAS('saveOrSubmitDraft', optimisticDraft, newStatus === 'completed' || newStatus === 'submitted');
-      if (res.status !== 'success') {
-        throw new Error(res.message);
-      }
+      await saveReview(id, {
+        status: newStatus
+      });
     } catch (e) {
-      updateDraftInDB({
-        ...targetDraft,
-        status: oldStatus
+      patchDraftInDB(id, {
+        status: target.status
       });
       showToast('通信エラー: ステータスを元に戻しました', 'error');
     }
@@ -3477,18 +3711,20 @@ function App() {
   const handleRefreshTeacher = async () => {
     showLoading('更新中...');
     try {
+      await reviewPumpRef.current;
       const res = await runGAS('getDraftList', 'teacher');
       if (res.status === 'success') {
         setDb(res.data);
         showToast('最新のリストを取得しました');
-      } else {
-        showToast(res.message, 'error');
+        return true;
       }
+      showToast(res.message, 'error');
     } catch (e) {
       showToast('通信エラー', 'error');
     } finally {
       hideLoading();
     }
+    return false;
   };
   const handleNewDraft = () => {
     if (activeDraft.content || activeDraft.title) {
@@ -3636,7 +3872,10 @@ function App() {
     db: db,
     settings: settings,
     updateStatusOptimistic: updateTeacherStatusOptimistic,
-    updateDraftInDB: updateDraftInDB,
+    changeCorrection: changeCorrection,
+    patchDraftInDB: patchDraftInDB,
+    saveReview: saveReview,
+    isBusy: loading.isVisible,
     onRefresh: handleRefreshTeacher,
     selectedId: teacherSelectedId,
     setSelectedId: setTeacherSelectedId,

@@ -12,6 +12,7 @@ const TENANT_REGISTRY_PREFIX = 'TENANT_';
 const CONTEXT_SECRET_KEY = 'CONTEXT_SIGNING_SECRET';
 const CONTEXT_TTL_SECONDS = 12 * 60 * 60;
 const CLASS_CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const LIST_MODES = ['student', 'gallery', 'teacher'];
 
 // カラム定義: 作文データシート
 const COL_DRAFTS = {
@@ -247,7 +248,10 @@ function uploadIllustration(base64Data, filename, contextToken) {
 }
 
 /**
- * 作文データの保存・提出
+ * 作文データの保存・提出（書いた本人の保存）
+ *
+ * 添削は、ここでは書きかえない。受けとるのは「修正完了」の印だけ。
+ * 先生の添削と状態の保存は saveTeacherReview。
  */
 function saveOrSubmitDraft(draftData, isSubmit, contextToken) {
   const context = verifyContext_(contextToken);
@@ -260,14 +264,13 @@ function saveOrSubmitDraft(draftData, isSubmit, contextToken) {
     const sheet = ss.getSheetByName(SHEET_DRAFTS);
     const now = new Date();
     
-    let status = draftData.status || 'draft';
-    if (context.role !== 'teacher') {
-      status = isSubmit ? 'submitted' : (status === 'rework' ? 'rework' : 'draft');
-    }
+    // 先生が自分で書いた作品（試し書き・見本）も、書いた人としては児童と同じ決まりにする。
+    // 「完了」にできるのは先生だけ
+    let status = isSubmit ? 'submitted' : (draftData.status === 'rework' ? 'rework' : 'draft');
+    if (context.role === 'teacher' && draftData.status === 'completed') status = 'completed';
 
     // JSON変換 (スプレッドシートのセルに保存するため)
     const illustStr = typeof draftData.illustrations === 'string' ? draftData.illustrations : JSON.stringify(draftData.illustrations || []);
-    const correctionStr = typeof draftData.correction === 'string' ? draftData.correction : JSON.stringify(draftData.correction || []);
 
     if (draftData.id) {
       const foundRow = findRowById_(sheet, draftData.id);
@@ -279,27 +282,36 @@ function saveOrSubmitDraft(draftData, isSubmit, contextToken) {
           return { status: 'error', message: 'この作品を編集する権限がありません。' };
         }
 
+        // 先生が児童の作品を保存しにきたとき（更新の前から開いたままの先生の画面）。
+        // 本文まで書きもどすと、児童の書き直しが消えるので、添削と状態だけを書く。
+        if (ownerKey !== context.userHash) {
+          const reviewed = writeReview_(sheet, foundRow, rowData, draftData);
+          return { status: 'success', message: '保存しました。', id: draftData.id, docStatus: reviewed };
+        }
+
         sheet.getRange(foundRow, COL_DRAFTS.TITLE).setValue(draftData.title);
         sheet.getRange(foundRow, COL_DRAFTS.CLASS).setValue(draftData.class);
         sheet.getRange(foundRow, COL_DRAFTS.NAME).setValue(draftData.name);
         sheet.getRange(foundRow, COL_DRAFTS.CONTENT).setValue(draftData.content);
         sheet.getRange(foundRow, COL_DRAFTS.STATUS).setValue(status);
         sheet.getRange(foundRow, COL_DRAFTS.ILLUSTRATIONS).setValue(illustStr);
-        sheet.getRange(foundRow, COL_DRAFTS.CORRECTION).setValue(correctionStr);
         sheet.getRange(foundRow, COL_DRAFTS.UPDATED_AT).setValue(now);
 
-        if (!ownerKey && context.role === 'teacher') sheet.getRange(foundRow, COL_DRAFTS.OWNER_KEY).setValue(context.userHash);
-        if (context.role === 'teacher' && draftData.teacherCmt !== undefined) sheet.getRange(foundRow, COL_DRAFTS.TEACHER_CMT).setValue(draftData.teacherCmt);
+        const stored = readCorrection_(rowData[COL_DRAFTS.CORRECTION - 1]);
+        const marked = copyResolvedMarks_(stored, readCorrection_(draftData.correction));
+        if (JSON.stringify(marked) !== JSON.stringify(stored)) {
+          sheet.getRange(foundRow, COL_DRAFTS.CORRECTION).setValue(JSON.stringify(marked));
+        }
 
         return { status: 'success', message: isSubmit ? '提出しました！' : '保存しました。', id: draftData.id, docStatus: status };
       }
     }
     
-    // 新規作成
+    // 新規作成（書きはじめの作品に、添削はまだ無い）
     const newId = Utilities.getUuid();
     sheet.appendRow([
       newId, draftData.title, draftData.class, draftData.name, draftData.content,
-      status, illustStr, correctionStr, '', now, now, '', context.userHash
+      status, illustStr, '[]', '', now, now, '', context.userHash
     ]);
     return { status: 'success', message: isSubmit ? '提出しました！' : '保存しました。', id: newId, docStatus: status };
 
@@ -311,10 +323,61 @@ function saveOrSubmitDraft(draftData, isSubmit, contextToken) {
 }
 
 /**
+ * 先生の添削と状態を保存する（先生だけ）。送られてきた項目だけを書く。
+ *
+ * ⚠️ 本文・題名・名前・挿絵は、受けとりも書きもしないこと。先生の画面にある作品は
+ *    一覧を読みこんだときのもので、そのあとに児童が書き直していることがある。
+ *    作品をまるごと書きもどすと、児童の書き直しが消える（2027-01-01 に見つけて直した）。
+ */
+function saveTeacherReview(draftId, review, contextToken) {
+  const context = verifyContext_(contextToken, 'teacher');
+  const input = normalizeReviewInput_(review);
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return { status: 'error', message: 'サーバー混雑中' }; }
+
+  try {
+    const sheet = openTenantSpreadsheet_(context.tenant).getSheetByName(SHEET_DRAFTS);
+    const id = safeCellText_(draftId, 80);
+    const foundRow = id ? findRowById_(sheet, id) : -1;
+    if (foundRow < 2) return { status: 'error', message: '作品が見つかりません。' };
+    const rowData = sheet.getRange(foundRow, 1, 1, COL_DRAFTS.OWNER_KEY).getValues()[0];
+    if (rowData[COL_DRAFTS.DELETED_AT - 1]) return { status: 'error', message: '削除されています' };
+
+    const docStatus = writeReview_(sheet, foundRow, rowData, input);
+    return { status: 'success', message: '保存しました。', id: id, docStatus: docStatus };
+  } catch (e) {
+    return { status: 'error', message: 'エラー: ' + e.message };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 添削・状態・先生のコメントのうち、渡されたものだけを書く。書いたあとの状態を返す */
+function writeReview_(sheet, rowNumber, rowData, review) {
+  if (review.correction !== undefined) {
+    // 先生の画面が前のままでも、児童が付けた「修正完了」の印は消さない
+    const merged = copyResolvedMarks_(readCorrection_(review.correction), readCorrection_(rowData[COL_DRAFTS.CORRECTION - 1]));
+    sheet.getRange(rowNumber, COL_DRAFTS.CORRECTION).setValue(JSON.stringify(merged));
+  }
+  if (review.status) sheet.getRange(rowNumber, COL_DRAFTS.STATUS).setValue(review.status);
+  if (review.teacherCmt !== undefined) sheet.getRange(rowNumber, COL_DRAFTS.TEACHER_CMT).setValue(review.teacherCmt);
+  sheet.getRange(rowNumber, COL_DRAFTS.UPDATED_AT).setValue(new Date());
+  return review.status || rowData[COL_DRAFTS.STATUS - 1] || 'draft';
+}
+
+/**
  * リストとコメントを一括取得する
+ *
+ * mode ごとに、渡すものがちがう。
+ *   student … 本人の作品だけ。添削は、先生が児童に出したものだけ
+ *   gallery … みんなの作品。添削と先生のコメントは渡さない（友だちの直しを、ほかの子に見せない）
+ *   teacher … 先生だけ。ぜんぶ
  */
 function getDraftList(mode, contextToken) {
   try {
+    // 知らない mode を通さないこと。下のふるいは「student でも gallery でもなければ先生用」なので、
+    // 通すと、先生の一覧がだれにでも渡ってしまう
+    if (LIST_MODES.indexOf(mode) < 0) throw new Error('一覧の種類が正しくありません。');
     const context = verifyContext_(contextToken, mode === 'teacher' ? 'teacher' : null);
 
     const ss = openTenantSpreadsheet_(context.tenant);
@@ -340,19 +403,25 @@ function getDraftList(mode, contextToken) {
           const st = row[COL_DRAFTS.STATUS - 1];
           return st === 'submitted' || st === 'rework' || st === 'completed';
         })
-        .map(row => ({
-          id: row[COL_DRAFTS.ID - 1],
-          title: row[COL_DRAFTS.TITLE - 1],
-          class: row[COL_DRAFTS.CLASS - 1],
-          name: row[COL_DRAFTS.NAME - 1],
-          content: row[COL_DRAFTS.CONTENT - 1],
-          status: row[COL_DRAFTS.STATUS - 1] || 'draft',
-          illustrations: parseJSON_(row[COL_DRAFTS.ILLUSTRATIONS - 1], []),
-          correction: parseJSON_(row[COL_DRAFTS.CORRECTION - 1], []),
-          teacherCmt: row[COL_DRAFTS.TEACHER_CMT - 1],
-          updatedAtRaw: new Date(row[COL_DRAFTS.UPDATED_AT - 1]),
-          comments: [] // 初期化（後で結合）
-        }));
+        .map(row => {
+          const draft = {
+            id: row[COL_DRAFTS.ID - 1],
+            title: row[COL_DRAFTS.TITLE - 1],
+            class: row[COL_DRAFTS.CLASS - 1],
+            name: row[COL_DRAFTS.NAME - 1],
+            content: row[COL_DRAFTS.CONTENT - 1],
+            status: row[COL_DRAFTS.STATUS - 1] || 'draft',
+            illustrations: parseJSON_(row[COL_DRAFTS.ILLUSTRATIONS - 1], []),
+            updatedAtRaw: new Date(row[COL_DRAFTS.UPDATED_AT - 1]),
+            comments: [] // 初期化（後で結合）
+          };
+          if (mode !== 'gallery') {
+            const correction = readCorrection_(row[COL_DRAFTS.CORRECTION - 1]);
+            draft.correction = mode === 'teacher' ? correction : deliveredCorrection_(correction);
+            draft.teacherCmt = row[COL_DRAFTS.TEACHER_CMT - 1];
+          }
+          return draft;
+        });
     }
 
     // 2. 交流コメントの取得と結合
@@ -458,6 +527,37 @@ function parseJSON_(str, defaultVal) {
   try { return JSON.parse(str); } catch (e) { return defaultVal; }
 }
 
+// 添削 1 件の status
+//   active   … 児童に出ている添削
+//   resolved … 児童が「修正完了」にした添削
+//   pending  … AI が作った案。先生が確かめて「児童に出す」を押すまで、児童には渡さない
+
+/** 添削の列を読む。むかしの形（ただの配列・二重に文字列になったもの）も読めるようにする */
+function readCorrection_(raw) {
+  let value = raw;
+  for (let i = 0; i < 3 && typeof value === 'string'; i++) value = parseJSON_(value, null);
+  if (Array.isArray(value)) return { items: value };
+  if (value && Array.isArray(value.items)) return { baseText: value.baseText, items: value.items };
+  return { items: [] };
+}
+
+/**
+ * 児童に出してよい添削だけにする。
+ * 画面で隠すのでは足りない。届いてしまえば、開発者ツールで読める。
+ */
+function deliveredCorrection_(correction) {
+  return Object.assign({}, correction, { items: correction.items.filter(item => item && item.status !== 'pending') });
+}
+
+/** base の添削に、marks の側で「修正完了」になっている印だけを写す（消す・書きかえるは受けとらない） */
+function copyResolvedMarks_(base, marks) {
+  const done = {};
+  marks.items.forEach(item => { if (item && item.status === 'resolved') done[item.id] = true; });
+  return Object.assign({}, base, {
+    items: base.items.map(item => (item && item.status !== 'pending' && done[item.id] ? Object.assign({}, item, { status: 'resolved' }) : item))
+  });
+}
+
 function safeCellText_(value, maxLength) {
   let text = String(value == null ? '' : value).replace(/\u0000/g, '').slice(0, maxLength);
   if (/^[=+\-@]/.test(text)) text = "'" + text;
@@ -467,10 +567,12 @@ function safeCellText_(value, maxLength) {
 function normalizeDraftInput_(draftData) {
   if (!draftData || typeof draftData !== 'object') throw new Error('作品データが正しくありません。');
   const illustrations = Array.isArray(draftData.illustrations) ? draftData.illustrations : parseJSON_(draftData.illustrations, []);
-  const correction = typeof draftData.correction === 'string' ? draftData.correction : JSON.stringify(draftData.correction || []);
+  // 送られてこなかったときは undefined のままにする。「添削なし」と取りちがえると、いまの添削が消える
+  const correction = draftData.correction === undefined || typeof draftData.correction === 'string'
+    ? draftData.correction : JSON.stringify(draftData.correction || []);
   if (illustrations.length > 20) throw new Error('挿絵は20枚までです。');
   if (JSON.stringify(illustrations).length > 200000) throw new Error('挿絵データが大きすぎます。');
-  if (correction.length > 45000) throw new Error('添削データが大きすぎます。');
+  if (correction && correction.length > 45000) throw new Error('添削データが大きすぎます。');
   return {
     id: safeCellText_(draftData.id, 80),
     title: safeCellText_(draftData.title, 200),
@@ -482,6 +584,21 @@ function normalizeDraftInput_(draftData) {
     correction: correction,
     teacherCmt: draftData.teacherCmt === undefined ? undefined : safeCellText_(draftData.teacherCmt, 5000)
   };
+}
+
+function normalizeReviewInput_(review) {
+  const input = review && typeof review === 'object' ? review : {};
+  const out = {};
+  if (input.correction !== undefined) {
+    out.correction = typeof input.correction === 'string' ? input.correction : JSON.stringify(input.correction || []);
+    if (out.correction.length > 45000) throw new Error('添削データが大きすぎます。');
+  }
+  if (input.status !== undefined) {
+    if (['submitted', 'rework', 'completed'].indexOf(String(input.status)) < 0) throw new Error('作品の状態が正しくありません。');
+    out.status = String(input.status);
+  }
+  if (input.teacherCmt !== undefined) out.teacherCmt = safeCellText_(input.teacherCmt, 5000);
+  return out;
 }
 
 function normalizeClassCode_(value) {
@@ -670,13 +787,20 @@ function setGeminiApiKey(apiKey, contextToken) {
   return { status: 'success' };
 }
 
+// 使うモデル。特定の版（gemini-2.5-flash など）を書かないこと。Google は版を順に終わらせるので、
+// 書いた版が終わった日に AI 添削だけが止まる。これは「いちばん新しい Flash」を指す公式の別名。
+const AI_MODEL = 'gemini-flash-latest';
+
 /**
- * Gemini APIを使用して作文をAI添削する（要・教師アカウント）
+ * 作文を AI に読ませて、添削の案を返す（要・教師アカウント）
+ *
+ * 返すのは案だけ。保存するのは先生の画面で、そのときも pending（児童に見えない）で入れる。
+ * 通信・呼び直し・エラーの言葉は、正本の部品 Gemini.gs（GigaGemini）に任せる。
+ * @return {Array<{quote: string, comment: string}>}
  */
 function analyzeEssayWithGemini(title, className, content, contextToken) {
   verifyContext_(contextToken, 'teacher');
-  const props = PropertiesService.getUserProperties();
-  const apiKey = props.getProperty('GEMINI_API_KEY');
+  const apiKey = PropertiesService.getUserProperties().getProperty('GEMINI_API_KEY');
   
   if (!apiKey) {
     throw new Error('システム設定から Gemini APIキー を設定してください。');
@@ -686,18 +810,17 @@ function analyzeEssayWithGemini(title, className, content, contextToken) {
     throw new Error('本文が入力されていません。');
   }
 
-  // 軽量かつ高速な gemini-2.5-flash モデルを使用
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-
   const prompt = `あなたは小学校の先生です。児童の作文を添削してください。
 以下の作文を読み、誤字脱字、表現の改善点、良い点などを指摘してください。
 小学生に伝わるよう、優しく丁寧な言葉遣い（〜ですね、〜しましょう等）で書いてください。
 
-結果は必ず以下のJSON配列形式で返してください。それ以外のテキストは絶対に含めないでください。
+結果は必ず以下のJSON形式で返してください。それ以外のテキストは絶対に含めないでください。
 
-[
-  { "quote": "原文の中で指摘したい部分の正確な文字列", "comment": "添削内容やアドバイス" }
-]
+{
+  "items": [
+    { "quote": "原文の中で指摘したい部分の正確な文字列", "comment": "添削内容やアドバイス" }
+  ]
+}
 
 【児童の作品情報】
 題名: ${title || '無題'}
@@ -706,36 +829,20 @@ function analyzeEssayWithGemini(title, className, content, contextToken) {
 【本文】
 ${content}`;
 
-  const payload = {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: {
-      responseMimeType: "application/json"
-    }
-  };
-
-  const options = {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true
-  };
-
   try {
-    const response = UrlFetchApp.fetch(url, options);
-    const responseCode = response.getResponseCode();
-    const responseText = response.getContentText();
-
-    if (responseCode !== 200) {
-      console.error("Gemini API Error:", responseText);
-      throw new Error('AIの添削中にエラーが発生しました。');
-    }
-
-    const json = JSON.parse(responseText);
-    const textResponse = json.candidates[0].content.parts[0].text;
-    
-    return JSON.parse(textResponse);
+    const answer = GigaGemini.callJson({
+      apiKey: apiKey,
+      model: AI_MODEL,
+      prompt: prompt,
+      generationConfig: { responseMimeType: 'application/json' }
+    });
+    const list = Array.isArray(answer) ? answer : (answer && Array.isArray(answer.items) ? answer.items : []);
+    return list
+      .map(item => ({ quote: String((item && item.quote) || '').trim(), comment: String((item && item.comment) || '').trim() }))
+      .filter(item => item.quote && item.comment);
   } catch (e) {
-    console.error("AI Correction Error:", e);
-    throw new Error('AI添削の実行に失敗しました: ' + e.message);
+    console.error('AI Correction Error:', e);
+    // GigaGemini の言葉の頭に付く「AI_BUSY: 」などは、先生には要らない
+    throw new Error('AI添削の実行に失敗しました: ' + String(e.message || e).replace(/^[A-Z_]+:\s*/, ''));
   }
 }

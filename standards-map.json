@@ -9,6 +9,10 @@
       "local": ".github/workflows/deploy.yml"
     },
     {
+      "canonical": "gas/Gemini.gs",
+      "local": "Gemini.gs"
+    },
+    {
       "canonical": "sw/build-sw-static.mjs",
       "local": "tools/build-sw.mjs"
     },
