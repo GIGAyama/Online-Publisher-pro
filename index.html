@@ -2,6 +2,10 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <!-- 公開アドレス（online-publisher-pro.giga-school.com）の一番上を開いた人を、入口（/pwa/）へ送る。
+       このファイルは GAS の型紙なので、GitHub Pages からそのまま開くと、白い画面のまま何も出ない。
+       GAS の上では、下の囲みの中は出力されない（test-multitenancy.mjs が見ている）。 -->
+  <? if (false) { ?><script>location.replace('pwa/');</script><? } ?>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#f97316">
   <meta name="apple-mobile-web-app-capable" content="yes">

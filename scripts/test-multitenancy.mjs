@@ -130,4 +130,13 @@ assert.match(appSource, /児童を招待/);
 assert.match(vendorSource, /QRCode\.CorrectLevel/);
 assert.doesNotMatch(appSource, /cdnjs\.cloudflare\.com|unpkg\.com|cdn\.jsdelivr\.net/);
 
+// 公開アドレスの一番上（index.html をそのまま開いた人）は、入口の /pwa/ へ送る。
+// ⚠️ 囲みの外に出ると、GAS の画面まで /pwa/ へ飛ばされ、だれもアプリを開けなくなる。
+//    そこで、型紙を GAS と同じ順に読み、囲みの中が出力されないことまで見る。
+const entrySource = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const onGas = entrySource.replace(/<\? if \(false\) \{ \?>[\s\S]*?<\? \} \?>/g, '');
+assert.match(entrySource, /location\.replace\('pwa\/'\)/);
+assert.doesNotMatch(onGas, /location\.replace/);
+assert.doesNotMatch(onGas.replace(/<\?!?=[\s\S]*?\?>/g, ''), /<\?|\?>/, '差し込みのほかに、型紙の命令が残っている');
+
 console.log('multi-tenant security tests: ok');
