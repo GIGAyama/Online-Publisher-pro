@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="robots" content="noindex">      <!-- ためし版のあいだは、検索に出さない -->
+  <!-- このページが読むもの・つなぐ先を、ここに書いたものだけに限る（CSP）。
+       作文に書かれた文字や、先生と児童のあいだを流れてきたデータに、もし動く命令が
+       まぎれていても、ブラウザが実行を断る。作文がよその場所へ送られることもない。
+       ・connect-src の 0.peerjs.com は、先生と児童の端末を引き合わせるところ（PeerJS）。ほかには つながない
+       ・img-src の blob: は、端末の中にしまった さし絵を、画面に出すため
+       ・'sha256-…' は、このファイルに直接書いた script の印。npm run build:next が書きかえる（手で直さない） -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-GXe5VmAbet26YU5tL1cT6DyVij+bxEQwzBRInEyObOw=' 'sha256-zakXcZiBckj3ng6pdyDiTLoa+Z07oX35PdiMWEa1EWY=' 'sha256-Ab3SB0EQJ7eFcZ7tCCWQMCboTuFdq7oe3amAbUOHUO8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- maximum-scale / user-scalable=no は付けない。
+       このアプリは「文章を書いて読み返す」道具であり、小さい字を指で広げて
+       確かめる操作が学習そのものに含まれる。誤ズーム防止と引き換えに
+       拡大を禁じると、視力の弱い児童と、細かい添削を読む先生が困る。 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
+  <!-- インストールの合図を「いちばん先に」受け取る。
+       Chrome は条件が揃うと即座に beforeinstallprompt を出す。
+       この下にあるライブラリの読み込みより後ろに置くと、
+       校内Wi-Fiが混んでいる時にこの合図を取りこぼし、
+       画面に「インストール」ボタンが出なくなる。 -->
+  <script>
+    window.__deferredInstallPrompt = null;
+    addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__deferredInstallPrompt = e;
+      dispatchEvent(new Event('pwa-installable'));
+    });
+    addEventListener('appinstalled', function () {
+      window.__deferredInstallPrompt = null;
+      dispatchEvent(new Event('pwa-installed'));
+    });
+  </script>
+
+  <meta name="description" content="作文に さし絵をつけて、たて書きの本にして、クラスのみんなで読み合うアプリ。先生の端末と直接つながるので、登録も、サーバーの用意も、料金もいりません。">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="GIGA school">
+  <meta property="og:locale" content="ja_JP">
+  <meta property="og:title" content="オンライン出版社 Pro">
+  <meta property="og:description" content="作文に さし絵をつけて、たて書きの本にして、クラスのみんなで読み合うアプリ。先生の端末と直接つながるので、登録も、サーバーの用意も、料金もいりません。">
+  <meta property="og:url" content="https://online-publisher-pro.giga-school.com/next/">
+  <meta property="og:image" content="https://giga-school.com/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="GIGA school｜学校で使える Web アプリ">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#f97316">
+  <!-- 児童が使う画面なので配色は固定する。端末のダークモード設定で
+       原稿用紙の色が変わると、印刷結果と見え方がずれて混乱する。 -->
+  <meta name="color-scheme" content="light">
+  <title>オンライン出版社 Pro（ためし版）</title>
+  <link rel="icon" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <!-- iOS は maskable アイコンに対応しないため専用の1枚を渡す -->
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="出版社Pro">
+
+  <!--
+    === ライブラリ・アイコン・書体（すべて自己ホスト）===
+    生成物です。作り直すには、リポジトリの根で npm ci && npm run build:next。
+
+    ⚠️ ここに CDN への <script> / <link> を戻さないこと。
+       学校のフィルタが 1 本でも塞ぐと、画面が白いまま何も出ません。
+       児童からは「壊れている」としか見えず、原因はアプリの外にあるので
+       先生も追えません。
+
+    ⚠️ 書体は本文（Zen Maru Gothic 500）と原稿（Shippori Mincho 400）の
+       2 つだけにしました。Zen Old Mincho は Shippori Mincho の控えとして
+       名前が並んでいるだけなので、取りこんでいません。
+       収録は常用漢字（小学校で習う字は全部）と、人名用漢字です。
+       学年や種類ごとにファイルを分けてあり、画面に出た字のぶんだけ
+       あとから届きます。それより珍しい字は端末フォントに落ちます
+       （豆腐にはなりません）。
+  -->
+  <link rel="stylesheet" href="./css/fonts.css">
+  <link rel="stylesheet" href="./vendor/icons.css">
+  <link rel="stylesheet" href="./css/app.css">
+  <script src="./vendor/libs.js"></script>
+
+  <script>
+    // ソフトキーボードが出ると window.innerHeight は変わらないのに
+    // 実際に見えている領域だけが縮む。原稿用紙は画面いっぱいに広げているので、
+    // これを放置すると入力中のマスがキーボードの下に隠れて見えなくなる。
+    // 見えている高さを --vvh に流し込み、body の高さをそれに合わせる。
+    (function () {
+      var vv = window.visualViewport;
+      if (!vv) return;
+      var root = document.documentElement;
+      var typing = function () {
+        var el = document.activeElement;
+        return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file)$/.test(el.type)));
+      };
+      var sync = function () {
+        // ピンチで拡大している間も visualViewport は小さくなる。
+        // それを高さとして採用すると「拡大するほど画面が縮む」ため、
+        // 縮めるのはキーボードが出ているとき（等倍のとき）だけにする。
+        if (vv.scale > 1.01) { root.style.removeProperty('--vvh'); return; }
+        root.style.setProperty('--vvh', Math.round(vv.height) + 'px');
+        // キーボードが出ているあいだは、書くこと以外の帯をたたむ（tools/extra.css の html.kb）
+        var kb = typing() && window.innerHeight - vv.height > 120;
+        root.classList.toggle('kb', kb);
+        // iPad の Safari は、入力欄が見えるように画面をずらす。高さはもう合わせてあるので、ずれだけを戻す
+        if (kb && vv.offsetTop > 0) window.scrollTo(0, 0);
+      };
+      vv.addEventListener('resize', sync);
+      vv.addEventListener('scroll', sync);
+      addEventListener('focusout', function () { setTimeout(sync, 100); });
+      sync();
+    })();
+  </script>
+
+  <script>
+    // 新しい版が裏で用意できたら、児童にも分かる言葉で知らせてから入れ替える。
+    // 黙って入れ替えると、書きかけの作文を抱えたまま画面が変わって驚くので、
+    // 「いつ更新するか」は本人に押してもらう。
+    // そのために sw.js の install では skipWaiting() を呼ばず、待機させている。
+    window.__pwaApplyUpdate = function () {};
+    window.__pwaUpdateNo = 0;   // 何回知らせたか。画面の用意より先に知らせたときも、あとから分かるように残しておく
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').then((reg) => {
+          const announce = (waiting) => {
+            if (!waiting) return;
+            window.__pwaApplyUpdate = function () {
+              // controllerchange を待ってから再読み込みする。
+              // 先に reload すると古い方の Service Worker が応答し、
+              // 「更新したのに変わらない」が起きる。
+              navigator.serviceWorker.addEventListener('controllerchange', function once() {
+                navigator.serviceWorker.removeEventListener('controllerchange', once);
+                location.reload();
+              });
+              waiting.postMessage({ type: 'SKIP_WAITING' });
+            };
+            window.__pwaUpdateNo++;
+            const tell = () => window.dispatchEvent(new Event('pwa-update-ready'));
+            tell();
+            // 前の版の画面（控えから出ることがある）は、回数を見ない。用意が間に合わなかったときのために、もう一度だけ知らせる
+            setTimeout(tell, 2500);
+          };
+
+          // ページを開いた時点ですでに新しい版が待機していることがある
+          if (reg.waiting && navigator.serviceWorker.controller) announce(reg.waiting);
+
+          reg.addEventListener('updatefound', () => {
+            const sw = reg.installing;
+            if (!sw) return;
+            sw.addEventListener('statechange', () => {
+              // controller がある＝初回インストールではなく「更新」のときだけ知らせる
+              if (sw.state === 'installed' && navigator.serviceWorker.controller) announce(sw);
+            });
+          });
+        }).catch(() => {});
+      });
+    }
+  </script>
+</head>
+<!-- 高さは head の body.app-shell 側で決める。ここに h-[100dvh] を残すと
+     ソフトキーボード対応(--vvh)がクラス側に負けて効かなくなる。 -->
+<body class="app-shell bg-slate-50 text-slate-800 font-sans flex flex-col overflow-hidden selection:bg-orange-200 selection:text-orange-950">
+  <div id="root" class="h-full flex flex-col"></div>
+
+  <!-- 画面の中身。原本は src/（ここは生成物 js/app.js を読むだけ） -->
+  <script src="./js/app.js"></script>
+</body>
+</html>

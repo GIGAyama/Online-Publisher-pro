@@ -1,0 +1,25 @@
+{
+  "name": "オンライン出版社 Pro（ためし版）",
+  "short_name": "出版社Pro",
+  "description": "作文に さし絵をつけて、たて書きの本にして、クラスのみんなで読み合うアプリ。",
+  "lang": "ja",
+  "dir": "ltr",
+
+  "id": "/next/",
+  "start_url": "./?source=pwa",
+  "scope": "./",
+
+  "display": "standalone",
+  "display_override": ["standalone", "fullscreen", "minimal-ui"],
+  "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
+  "orientation": "any",
+  "background_color": "#fff7ed",
+  "theme_color": "#f97316",
+  "categories": ["education", "kids"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "//": "アイコンの取りこみ方。bootstrap-icons を丸ごと持つと 229KB。使っている分の SVG だけを mask-image にする",
+  "generator": "next/tools/build.mjs",
+  "scan": ["src", "index.html", "offline.html"],
+  "scanExt": [".jsx", ".html"],
+  "targets": [{ "out": "vendor/icons.css", "icons": "bootstrap-icons" }]
+}
