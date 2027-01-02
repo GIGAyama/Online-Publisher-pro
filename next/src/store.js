@@ -95,6 +95,7 @@ export const safeParse = (raw, fallback) => {
 //   pubAt         … 本だなに出した・はずした時刻
 //   updatedTimestamp … 児童が文を書いた時刻（前の版では、先生が赤ペンを入れた時刻のこともある）
 //   elsewhere     … 先生が見た作品は、ここにあるものとちがう。べつの端末でつくったものなら、そのときに先生がつけた status、この端末で前に出したものなら 'before'（児童の端末だけが持つ。sync.js の acceptReturn）
+//   handed        … 先生に出したとき・返ってきたときの、中身の数（児童の端末だけが持つ。いまの作品が、もう出したものかを見分ける。sync.js の handNo）
 //   clientId      … 書いた端末の番号      sourceId … 先生の一覧で番号をつけ直した作品の、もとの番号（sync.js の claim）
 //   fileFrom      … この作品を、ファイルで受けとった。そのファイルを書いた端末の番号（返却をどの端末に届けるかを決めるとき、だれの作品の写しかを見分ける。sync.js の devicesOf）
 const TIMES = ['deletedAt', 'returnedAt', 'teacherAt', 'shelfAt', 'pubAt', 'gotAt', 'updatedTimestamp'], isTime = (v) => typeof v === 'number' && v >= 0 && v <= 8.64e15;      // 日づけにできる数

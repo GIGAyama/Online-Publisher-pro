@@ -134,11 +134,6 @@ test('ふたを閉じた Chromebook：返事がなくなったら切れたとみ
   wait(40000); assert.equal(g.state, 'on'); assert.equal(last(log.guests).length, 1);
 });
 
-test('いつからつながっているかは、つなぎ直したときだけ変わる（つながっていないあいだに返したものかを、これで見分ける）', (t) => {
-  const { host, guest, wait } = scene(t), at = () => host.guests.get('c1').since; host.open(); wait(100); const g = guest(); g.join(host.code); wait(200);
-  const first = at(); assert.ok(first > 1_000_000 && first <= Date.now()); wait(60000); assert.equal(at(), first); assert.ok(host.guests.get('c1').at > first + 30000);
-  g.conn.other.close(); wait(20000); assert.equal(g.state, 'on'); assert.ok(at() > first + 60000);
-});
 test('児童の端末が「もういない」とみるのは、1 分たってから。つなぎ直せていないだけかもしれないあいだは、まだ', (t) => {
   let beats = 0; const { net, host, guest, wait } = scene(t, { onBeat: () => beats++ }), gone = () => host.away('c1'), minute = () => { wait(59000); assert.equal(gone(), false); wait(1500); assert.equal(gone(), true); };
   assert.equal(gone(), false); host.open(); wait(50); const code = host.code; minute(); assert.equal(beats, 4);      // 部屋を開いてから

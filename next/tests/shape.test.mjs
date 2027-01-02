@@ -50,7 +50,7 @@ test('よその端末やファイルから来た作品：決めた項目だけ�
   assert.equal(normalizeDraft({ id: 'x', later: 1 }).later, 1);
   const own = { id: 'x', title: '題', class: '3-1', name: 'な', content: '文', status: 'rework', note: 'ひとこと', stamp: 'star', correction: '{"baseText":"文","items":[]}', updatedAt: '2026/1/1', updatedTimestamp: 5, clientId: 'c', fileFrom: 'f', sourceId: 's', sample: true }; for (const k of Object.keys(own)) assert.deepEqual(admitDraft(own)[k], own[k], k);
   assert.equal(admitDraft({ note: 'あ'.repeat(2000) }).note.length, 2000); assert.equal(WORDS_MAX, 2000);       // 先生のひとことは、書けるところまで、そのまま届く
-  assert.ok(!('elsewhere' in admitDraft({ ...own, elsewhere: 'rework' }))); assert.equal(normalizeDraft({ elsewhere: 'rework' }).elsewhere, 'rework'); assert.ok(!('elsewhere' in normalizeDraft({ elsewhere: true })));       // その端末だけの印は、ほかの端末へうつらない
+  assert.ok(!('elsewhere' in admitDraft({ ...own, elsewhere: 'rework' }))); assert.ok(!('handed' in admitDraft({ ...own, handed: 7 }))); assert.equal(normalizeDraft({ elsewhere: 'rework' }).elsewhere, 'rework'); assert.ok(!('elsewhere' in normalizeDraft({ elsewhere: true })));       // その端末だけの印は、ほかの端末へうつらない
 });
 
 test('消した感想の番号：形と数をおさえる', () => { assert.deepEqual(normalizeDropped('x'), []); assert.deepEqual(normalizeDropped(['a', 'a', '', 3, null, 'b']), ['a', 'b']); assert.deepEqual(normalizeDraft({ id: 'x', dropped: [] }).dropped, undefined); });

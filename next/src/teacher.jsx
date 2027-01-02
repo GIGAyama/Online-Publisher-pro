@@ -259,15 +259,15 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     };
 
     /* ---- 児童とのやりとり ---- */
-    /** 届いた作品を、一覧に入れる → しまえたか。drafts … [[作品, その端末が、いつからつながっているか], …] */
+    /** 届いた作品を、一覧に入れる → しまえたか */
     const takeIn = (drafts, soon) => {
         let list = now.current.db;
         const came = [];
         let over = null;
-        for (const [x, since] of drafts) {
+        for (const x of drafts) {
             const d = claim(list, x), mine = list.find(y => y.id === d.id);
             if (!mine && d.status === 'draft' && !hasWriting(d) && !d.name) continue;
-            const next = fromStudent(mine, d, since);
+            const next = fromStudent(mine, d);
             if (next === mine) continue;
             if (tooMuch(list, next)) { over = next; continue; }
             if (next.status === 'submitted' && (!mine || mine.status !== 'submitted')) came.push(next);
@@ -278,12 +278,12 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         else if (came.length) toast(`${came[0].name || '名前なし'}さんの「${came[0].title || '無題'}」が届きました${ok ? '' : 'が、この端末にしまえていません'}`, ok ? 'success' : 'error', hidden ? undefined : { label: '見る', run: () => choose(came[0].id) });
         return ok && !over;
     };
-    const drain = () => { clearTimeout(inTimer.current); inTimer.current = 0; const list = inbox.current; inbox.current = []; if (list.length) takeIn(list, true); for (const [d] of list) wantPics(d.clientId, d); };
-    /** 児童の端末 key へ送る。前の版の端末は、届いた作品で手もとの文を置きかえてしまうので、書いている途中のものには、返すとき（force）まで送らない。late … つながっていないあいだに返したものか */
+    const drain = () => { clearTimeout(inTimer.current); inTimer.current = 0; const list = inbox.current; inbox.current = []; if (list.length) takeIn(list, true); for (const d of list) wantPics(d.clientId, d); };
+    /** 児童の端末 key へ送る。前の版の端末は、届いた作品で手もとの文を置きかえてしまうので、書いている途中のものには、返すとき（force）まで送らない */
     const tellTo = (key, d, force) => {
-        const old = host.versionOf(key) < 2, x = forStudent(d, shelfNow.current.rule.names), late = (host.guests.get(key) || {}).since > (d.returnedAt || 0);
+        const old = host.versionOf(key) < 2, x = forStudent(d, shelfNow.current.rule.names);
         if (!force && old && d.status !== 'submitted') return false;
-        if (!host.send(key, { type: 'return', late, data: old ? { ...x, updatedTimestamp: Math.max(d.updatedTimestamp || 0, d.teacherAt || 0) } : x })) return false;
+        if (!host.send(key, { type: 'return', data: old ? { ...x, updatedTimestamp: Math.max(d.updatedTimestamp || 0, d.teacherAt || 0) } : x })) return false;
         const { works, times } = host.guests.get(key) || {}, w = works && works.get(x.id);
         if (w) w.at = penTime(d);
         if (times) times.set(x.id, teacherTime(d));
@@ -308,10 +308,10 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
             if (mailOf(g.key).receive(m)) return;
             if (m.type === 'submission' && m.data && str(m.data.id)) {
                 const d = { ...admitWork(m.data), clientId: g.key };
-                if (d.status !== 'submitted') { inbox.current.push([d, g.since]); if (!inTimer.current) inTimer.current = setTimeout(drain, 250); return; }
+                if (d.status !== 'submitted') { inbox.current.push(d); if (!inTimer.current) inTimer.current = setTimeout(drain, 250); return; }
                 drain();
                 // しまい終わってから「受けとった」と返す。しまえていないのに返すと、児童の画面では提出ずみなのに、このタブを閉じたら消えてしまう
-                if (!takeIn([[d, g.since]])) { host.send(g.key, { type: 'full', id: d.id }); return; }
+                if (!takeIn([d])) { host.send(g.key, { type: 'full', id: d.id }); return; }
                 const work = `${g.key} ${d.id}`, o = { key: g.key, id: d.id, at: d.updatedTimestamp || 0, left: new Set(), lost: 0, full: false };
                 wantPics(g.key, d).then(ids => { o.left = new Set(ids); owed.current.set(work, o); settle(work); });
             } else if (m.type === 'sync_request') {

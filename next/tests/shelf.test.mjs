@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 import './setup.mjs';
 import { normalizeDraft } from '../src/store.js';
 import { Shelf } from '../src/shelf.js';
+import { joinDesk } from '../src/sync.js';
 
 const KEY = 'shuppan_pro_test_db', real = globalThis.localStorage;
 const work = (id, content = id, o = {}) => normalizeDraft({ id, content, title: '題', name: 'さくら', status: 'draft', updatedTimestamp: 100, ...o });
 /** 1 つのタブ。list は、そのタブが覚えている一覧 */
-const tab = () => {
-  const shelf = new Shelf(KEY), t = { shelf, list: shelf.load() };
+const tab = (join) => {
+  const shelf = new Shelf(KEY, undefined, join), t = { shelf, list: shelf.load() };
   t.save = () => { const r = shelf.save(t.list); t.list = r.list; return r.ok; };
   t.put = (d) => { t.list = t.list.some((x) => x.id === d.id) ? t.list.map((x) => (x.id === d.id ? d : x)) : [d, ...t.list]; return t.save(); };
   t.drop = (id) => { t.list = t.list.filter((x) => x.id !== id); return t.save(); };
@@ -35,6 +36,15 @@ test('両方のタブで同じ作品を書いたら、あとで書いた文と�
   x.look(); x.put({ ...x.list[0], status: 'rework', note: 'よく書けました', returnedAt: 400, teacherAt: 400 });
   y.list = [{ ...y.list[0], content: 'y のつづき', updatedTimestamp: 500 }]; y.save();
   assert.deepEqual([y.list[0].content, y.list[0].note, y.list[0].status], ['y のつづき', 'よく書けました', 'rework']);
+});
+
+test('先生の 2 つのタブ：片方で前の文を「完了」にしているあいだに、もう片方に新しい文が提出されたら、「提出」のまま', () => {
+  const sent = { status: 'submitted' }, done = { status: 'completed', note: 'よく書けました', returnedAt: 400, teacherAt: 400 };
+  for (const first of ['x', 'y']) {
+    fresh([work('a', '前の文', sent)]); const x = tab(joinDesk), y = tab(joinDesk), close = () => x.put({ ...x.list[0], ...done }), come = () => y.put(work('a', '出し直した文', { ...sent, updatedTimestamp: 300 }));
+    if (first === 'x') { close(); come(); x.look(); } else { come(); close(); y.look(); }
+    for (const t of [x, y]) assert.deepEqual([t.list[0].content, t.list[0].status, t.list[0].note], ['出し直した文', 'submitted', 'よく書けました'], first);
+  }
 });
 
 test('消した作品は、ほかのタブが何かしまっても、もどってこない。「もどす」を押したら、もどる', () => {

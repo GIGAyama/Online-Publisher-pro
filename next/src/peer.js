@@ -80,7 +80,7 @@ export class RoomHost {
     }
     retry(fn, ms) { clearTimeout(this.timer); this.timer = setTimeout(fn, ms || waitFor(this.tries)); this.tries++; }
     welcome(conn) {
-        const meta = conn.metadata || {}, g = { key: str(meta.clientId, 60) || conn.peer, v: Number(meta.v) || 1, conn, at: Date.now(), since: Date.now() };       // since … いつからつながっているか
+        const meta = conn.metadata || {}, g = { key: str(meta.clientId, 60) || conn.peer, v: Number(meta.v) || 1, conn, at: Date.now() };
         const enter = () => {
             const old = this.guests.get(g.key);
             this.guests.set(g.key, g);

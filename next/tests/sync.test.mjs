@@ -6,7 +6,7 @@ import './setup.mjs';
 import { normalizeDraft, stampTime } from '../src/store.js';
 import { marksOf, parseCorrectionData } from '../src/text.js';
 import { publish, unpublish, addVoice, showVoice, dropVoice, isOut } from '../src/library.js';
-import { admitWork, OWN_KEYS, fromTeacher, fromStudent, devicesOf, owing, lacks, holding, worksOf, timesOf, forTeacher, justLooking, isMyWork, acceptReturn, doneApart, openCopy, twinOf, keepPics, fromFile, editMarks, giveBack, lastSeenText, mergeLists, joinCopies, joinDesk, sameWork, claim, forStudent, withReturnTime, withTeacherTime, teacherTime, penTime, touchTime } from '../src/sync.js';
+import { admitWork, OWN_KEYS, fromTeacher, fromStudent, devicesOf, owing, lacks, holding, worksOf, timesOf, forTeacher, justLooking, isMyWork, acceptReturn, doneApart, metStatus, handMark, openCopy, twinOf, keepOld, handNo, fromFile, editMarks, giveBack, lastSeenText, mergeLists, joinCopies, joinDesk, sameWork, claim, forStudent, withReturnTime, withTeacherTime, teacherTime, penTime, touchTime } from '../src/sync.js';
 
 const T = 'がっこうえ行きました。楽しかったです。';
 const work = (o) => normalizeDraft({ id: 'w', title: '題', class: '3年1組', name: 'さくら', content: T, status: 'submitted', updatedTimestamp: 100, ...o });
@@ -58,11 +58,11 @@ test('前に使った端末に残っていた写しは、つないだだけで�
   // 開いただけの端末のほうが、先に届いていたときは、あとからつないだ、もとの端末のものにする（ほかの端末のものには、しない。古い写しにも、しない）
   { const first = at({ clientId: 'pc1', fileFrom: 'pc2', updatedTimestamp: 500 }), own = at({ clientId: 'pc2', updatedTimestamp: 500 }); assert.equal(fromStudent(first, own).clientId, 'pc2'); assert.equal(fromStudent(first, own).fileFrom, undefined); assert.equal(fromStudent(first, { ...own, clientId: 'pc3' }), first); assert.equal(fromStudent(first, { ...own, updatedTimestamp: 499 }), first);
     // 提出ずみ・完了のものでも。変わるのは、書いた端末の番号だけ
-    for (const status of ['submitted', 'completed', 'rework']) { const d = fromStudent({ ...first, status, returnedAt: status === 'submitted' ? undefined : 700 }, own, 900); assert.deepEqual([d.clientId, d.fileFrom, d.status, d.content], ['pc2', undefined, status, T]); } }
+    for (const status of ['submitted', 'completed', 'rework']) { const d = fromStudent({ ...first, status, returnedAt: status === 'submitted' ? undefined : 700 }, own); assert.deepEqual([d.clientId, d.fileFrom, d.status, d.content], ['pc2', undefined, status, T]); } }
   // 前の端末で、つづきを書きはじめた：書いている途中のものなら、あとで書いたほう。提出ずみのものは、もう一度「提出する」をおすまで、動かない
   const more = { ...old, content: '前の端末でつづきを書いた', updatedTimestamp: 900 };
   assert.equal(fromStudent(at({ clientId: 'pc2', updatedTimestamp: 500 }), more).content, more.content);
-  for (const status of ['submitted', 'completed']) { const mine = at({ clientId: 'pc2', content: '家で書いた文', updatedTimestamp: 500, status, returnedAt: status === 'completed' ? 600 : undefined }); for (const since of [0, 599, 601]) assert.equal(fromStudent(mine, more, since), mine); assert.equal(fromStudent(mine, { ...more, status: 'submitted' }, 601).content, more.content); }
+  for (const status of ['submitted', 'completed']) { const mine = at({ clientId: 'pc2', content: '家で書いた文', updatedTimestamp: 500, status, returnedAt: status === 'completed' ? 600 : undefined }); assert.equal(fromStudent(mine, more), mine); assert.equal(fromStudent(mine, { ...more, status: 'submitted' }).content, more.content); }
   // 時計のおくれた端末からでも、「提出する」をおしたものは届く。同じ端末なら、いつものとおり
   assert.equal(fromStudent(at({ clientId: 'pc2', updatedTimestamp: 500, status: 'submitted' }), { ...old, status: 'submitted' }).content, '前の写し');
   const back = fromStudent(at({ clientId: 'pc1', updatedTimestamp: 500, status: 'submitted' }), old); assert.equal(back.content, '前の写し'); assert.equal(back.status, 'draft');
@@ -170,9 +170,9 @@ test('先生が見たのが、べつの端末でつくったものなら、「�
   assert.deepEqual(got(here(), giveBack(home, 'rework', [])), ['rework', 'rework']); assert.deepEqual(got(here(), giveBack({ ...home, content: '' }, 'completed', [])), ['rework', 'completed']);
   assert.deepEqual(got(here(), editMarks(home, [], l => l)), ['draft', 'submitted']);            // まだ返していない。赤ペンだけ
   assert.deepEqual(got(here({ status: 'completed', returnedAt: 5 }), giveBack(home, 'completed', [])), ['completed', 'completed']);      // この端末の文も、もう見てもらっている
-  // 先生が見たのが、この端末の文のとき（同じ文・この端末で書いたもの・書いた端末が分からないもの）は、「完了」
+  // 先生が見たのが、この端末の文のときは、「完了」。この端末で、あとから出したもの（ここには残っていない）なら、それを、えらべるように知らせる
   assert.deepEqual(got(here({ content: home.content }), giveBack(home, 'completed', [])), ['completed', undefined]);
-  for (const clientId of ['pc1', undefined]) assert.deepEqual(got(here({ status: 'submitted' }), giveBack({ ...home, clientId }, 'completed', [])), ['completed', undefined], String(clientId));
+  for (const clientId of ['pc1', undefined]) assert.deepEqual(got(here({ status: 'submitted' }), giveBack({ ...home, clientId }, 'completed', [])), ['completed', 'before'], String(clientId));
   assert.deepEqual(got(undefined, giveBack({ ...home, clientId: 'pc1' }, 'completed', [])), ['completed', undefined]);
   // 文が同じでも、絵・題名・本の見た目がちがえば、まだ見てもらっていない。メモと学年・組は、くらべない
   const drawn = (...n) => ({ content: home.content, pics: n.map(PIC) }); assert.deepEqual(got(here(drawn(1)), giveBack({ ...home, ...drawn(1, 2) }, 'completed', [])), ['rework', 'completed']); assert.deepEqual(got(here(drawn(1)), giveBack({ ...home, ...drawn() }, 'completed', [])), ['rework', 'completed']);
@@ -187,6 +187,8 @@ test('先生が見たのが、べつの端末でつくったものなら、「�
 test('先生が返したファイルを開いたときも、この端末の文のほうが新しければ、文はそのままで、「完了」で閉じない', () => {
   const home = work({ clientId: 'home', content: '家で書いた文', updatedTimestamp: 300 }), here = work({ clientId: 'pc1', content: '学校で書いた文', status: 'draft', updatedTimestamp: 900 }), back = { ...giveBack(home, 'completed', []), gotAt: 7 };
   const a = openCopy({ ...here, gotAt: 3 }, back, 'pc1'); assert.deepEqual([a.status, a.elsewhere, a.content, a.gotAt], ['rework', 'completed', here.content, 7]); assert.equal(openCopy(here, home, 'pc1'), here);
+  // この端末のぶんは、もう出してあるなら、「提出」のまま（前の文への返却。「完了」でも「再提出」でも）。返ってきたのが、この文なら、そのとおりになる
+  for (const status of ['completed', 'rework']) for (const clientId of ['home', 'pc1']) { const sent = { ...here, status: 'submitted' }, d = openCopy(sent, giveBack({ ...home, clientId }, status, []), 'pc1'); assert.deepEqual([d.status, d.content, d.returnedAt > 0], ['submitted', here.content, true], status + clientId); assert.equal(openCopy(sent, giveBack({ ...here, clientId }, status, []), 'pc1').status, status); }
   const b = openCopy({ ...here, updatedTimestamp: 100 }, back, 'pc1'); assert.deepEqual([b.status, b.elsewhere, b.content], ['completed', undefined, home.content]);      // ファイルのほうが新しい。先生が見た文そのもの
   const c = openCopy({ ...here, content: home.content }, back, 'pc1'); assert.deepEqual([c.status, c.elsewhere, c.content], ['completed', undefined, home.content]);
 });
@@ -200,23 +202,94 @@ test('この端末の作品が「完了」になっていても、べつの端�
   const seen = giveBack(next(), 'completed', []); assert.deepEqual(is(openCopy(done, seen, 'pc1')), ['completed', undefined, '家で書いたつづき']);      // 先生が見たもの
 });
 
-test('つながっていないあいだに提出を取り消して書いたつづきは、前に出した文への「完了」では、とじない。先生の一覧の「完了」も、先生が見た文のまま', () => {
-  const rw = (d) => giveBack(d, 'rework', []), done = giveBack(work({ clientId: 'pc1', updatedTimestamp: 100 }), 'completed', []), at = done.returnedAt, more = work({ clientId: 'pc1', status: 'draft', content: 'つづき', updatedTimestamp: 300 }), is = (d) => [d.status, d.elsewhere, d.content];
-  // 児童の端末。つながっているあいだの「完了」なら、いま打っていた数文字がちがうだけなので、そのままとじる。「再提出」と、同じ文なら、いつもどおり
-  const kept = acceptReturn(more, done, 'pc1', true); assert.deepEqual(is(kept), ['rework', 'before', 'つづき']); assert.equal(kept.returnedAt, at); assert.ok(doneApart(kept) && doneApart({ elsewhere: 'completed' }) && !doneApart({ elsewhere: 'rework' }) && !doneApart({}));
-  assert.deepEqual(is(acceptReturn(more, done, 'pc1')), ['completed', undefined, 'つづき']); assert.deepEqual(is(acceptReturn(more, giveBack(done, 'rework', []), 'pc1', true)), ['rework', undefined, 'つづき']); assert.deepEqual(is(acceptReturn({ ...more, content: T }, done, 'pc1', true)), ['completed', undefined, T]);
-  // そのあと、つながったまま、赤ペンが足されても・もう一度「完了」にしても、つづきは書ける。もう見た返却が、もう一度届いただけなら、何も変わらない
-  for (const back of [editMarks(done, [], l => l), giveBack(done, 'completed', [])]) assert.deepEqual(is(acceptReturn(kept, back, 'pc1')), ['rework', 'before', 'つづき']);
-  const again = { ...more, status: 'submitted', returnedAt: at, teacherAt: at }; assert.deepEqual(is(acceptReturn(again, done, 'pc1', true)), ['submitted', undefined, 'つづき']);
-  // 先生の端末。つながる前に「完了」にしたもの・もう届いたあとのものは、置きかえない。入れちがいに届いた文（返したときには、もうつながっていた）と、提出したものなら、受けとる
-  assert.equal(fromStudent(done, more, at + 1), done); for (const since of [at + 1, at - 1, 0]) assert.equal(fromStudent(done, { ...more, status: 'rework', returnedAt: at, teacherAt: at, elsewhere: 'before' }, since), done);
-  // 先生が見たのは、べつの作品だと知っている端末からなら、入れちがいでも、受けとらない（2 回めの「完了」のとき）。その印は、先生の端末にはしまわない
-  for (const elsewhere of ['before', 'completed']) assert.equal(fromStudent(done, admitWork({ ...more, returnedAt: 5, elsewhere }), at - 1), done); assert.equal(fromStudent(done, admitWork({ ...more, returnedAt: 5, elsewhere: 'rework' }), at - 1).content, 'つづき');
-  const said = admitWork({ ...more, elsewhere: 'before'.repeat(9) }); assert.equal(said.elsewhere.length, 20); assert.ok(!('elsewhere' in admitWork(more))); for (const x of [fromStudent(undefined, said), fromStudent(rw(done), said), fromFile(undefined, said), fromFile(done, said), fromFile(work({ clientId: 'pc1', updatedTimestamp: 900 }), admitWork({ ...more, updatedTimestamp: 300, teacherAt: 50, returnedAt: 50, elsewhere: 'before' })), mergeLists([], [said], true).list[0], mergeLists([done], [said], true).list[0]]) assert.ok(!x.elsewhere);
-  for (const since of [at, at - 1, undefined]) { const d = fromStudent(done, more, since); assert.deepEqual([d.status, d.content], ['completed', 'つづき']); }
-  for (const o of [{}, { returnedAt: at }]) { const d = fromStudent(done, { ...more, ...o, status: 'submitted' }, at + 1); assert.deepEqual([d.status, d.content], ['submitted', 'つづき']); }
-  const rework = giveBack(done, 'rework', []); assert.deepEqual([fromStudent(rework, more, rework.returnedAt + 1)].map(d => [d.status, d.content]), [['rework', 'つづき']]);      // 直すところがある作品なら、書いているところも見える
-  const other = fromStudent(done, { ...more, status: 'rework', returnedAt: at + 9 }, at + 1); assert.deepEqual([other.status, other.content], ['rework', 'つづき']);      // 先生が、べつの端末で、あとから返したもの
+test('提出を取り消して書いたつづきは、前に出した文への「完了」では、とじない。先生の一覧の「完了」も、先生が見た文のまま', () => {
+  const done = giveBack(work({ clientId: 'pc1', updatedTimestamp: 100000 }), 'completed', []), at = done.returnedAt, more = (o) => work({ clientId: 'pc1', status: 'draft', content: T + 'つづき', updatedTimestamp: 200000, ...o }), is = (d) => [d.status, d.elsewhere, d.content], text = T + 'つづき';
+  // 児童の端末。「再提出」と、同じ文なら、いつもどおり
+  const kept = acceptReturn(more(), done, 'pc1'); assert.deepEqual(is(kept), ['rework', 'before', text]); assert.equal(kept.returnedAt, at); assert.ok(doneApart(kept) && doneApart({ elsewhere: 'completed' }) && !doneApart({ elsewhere: 'rework' }) && !doneApart({}));
+  assert.deepEqual(is(acceptReturn(more(), giveBack(done, 'rework', []), 'pc1')), ['rework', undefined, text]); assert.deepEqual(is(acceptReturn(more({ content: T }), done, 'pc1')), ['completed', undefined, T]);
+  // そのあと、赤ペンが足されても・もう一度「完了」にしても、つづきは書ける。もう見た返却が、もう一度届いただけなら、何も変わらない
+  for (const back of [editMarks(done, [], l => l), giveBack(done, 'completed', [])]) assert.deepEqual(is(acceptReturn(kept, back, 'pc1')), ['rework', 'before', text]);
+  // べつの端末の文が「完了」になったあとで、この端末の前の文（ファイルで渡したもの）も「完了」になったときも
+  assert.deepEqual(is(acceptReturn({ ...kept, elsewhere: 'completed' }, giveBack(done, 'completed', []), 'pc1')), ['rework', 'before', text]);
+  const again = more({ status: 'submitted', returnedAt: at, teacherAt: at }); assert.deepEqual(is(acceptReturn(again, done, 'pc1')), ['submitted', undefined, text]);
+  // 出してあるものなのに、先生の端末が前の文を返してきた（先生が、べつの端末を使っている）：もう一度出せるように
+  for (const t of [200000, 103000]) assert.deepEqual(is(acceptReturn(more({ status: 'submitted', updatedTimestamp: t }), done, 'pc1')), ['rework', 'before', text], t);
+  // 先生の端末。まだ出していない文は、返却がもう届いているかどうかに、かかわらず、受けとらない。提出したものなら、受けとる
+  for (const o of [{}, { status: 'rework', returnedAt: 5 }, { status: 'rework', returnedAt: at, teacherAt: at }, { status: 'completed', returnedAt: at, teacherAt: at }]) assert.equal(fromStudent(done, more(o)), done, JSON.stringify(o));
+  for (const o of [{}, { returnedAt: at }]) { const d = fromStudent(done, more({ ...o, status: 'submitted' })); assert.deepEqual([d.status, d.content], ['submitted', text]); }
+  // 先生が見たのは、べつの作品だと知っている端末からも、受けとらない（打ってすぐのものでも・先生がべつの端末であとから返したものでも）。その印は、先生の端末にはしまわない
+  for (const elsewhere of ['before', 'completed']) for (const o of [{ returnedAt: 5 }, { returnedAt: 5, updatedTimestamp: 103000 }, { returnedAt: at + 9 }]) assert.equal(fromStudent(done, admitWork({ ...more(o), elsewhere }, at + 99)), done, JSON.stringify(o));
+  const said = admitWork({ ...more(), elsewhere: 'before'.repeat(9) }); assert.equal(said.elsewhere.length, 20); assert.ok(!('elsewhere' in admitWork(more())));
+  for (const x of [fromStudent(undefined, said), fromStudent(giveBack(done, 'rework', []), said), fromFile(undefined, said), fromFile(done, said), fromFile(work({ clientId: 'pc1', updatedTimestamp: 900000 }), admitWork({ ...more(), teacherAt: 50, returnedAt: 50, elsewhere: 'before' })), mergeLists([], [said], true).list[0], mergeLists([done], [said], true).list[0]]) assert.ok(!x.elsewhere);
+  // 前の版で返した作品（同じ時刻の写し）が、つないだだけで、「完了」でなくならない
+  assert.equal(fromStudent(done, work({ clientId: 'pc1', status: 'rework', updatedTimestamp: 100000, returnedAt: at, teacherAt: at })).status, 'completed');
+  const rework = giveBack(done, 'rework', []); assert.deepEqual([fromStudent(rework, more())].map(d => [d.status, d.content]), [['rework', text]]);      // 直すところがある作品なら、書いているところも見える
+  for (const clientId of ['pc1', 'home']) { const other = fromStudent(done, more({ clientId, status: 'rework', returnedAt: at + 9 })); assert.deepEqual([other.status, other.content, other.clientId], ['rework', text, clientId]); }      // 先生が、べつの端末で、あとから返したもの
+});
+
+test('打っている最中に「完了」になったときは、ちがいが数文字だけなら、そのまま「完了」。先生の一覧にも、その数文字が入る', () => {
+  const done = giveBack(work({ clientId: 'pc1', status: 'draft', updatedTimestamp: 100000 }), 'completed', []), at = done.returnedAt, next = (o) => work({ clientId: 'pc1', status: 'draft', content: T + 'あと数文字', updatedTimestamp: 103000, ...o }), is = (d) => [d.status, d.elsewhere, d.content], text = next().content;
+  const shut = (o) => { const a = acceptReturn(next(o), done, 'pc1'), b = fromStudent(done, next(o)), c = fromStudent(done, next({ ...o, status: 'completed', returnedAt: at, teacherAt: at })); assert.equal(b === done, c === done); assert.equal(a.status === 'completed', b !== done, '先生の端末と、児童の端末で、同じ決まり'); return b === done ? [a.status, a.elsewhere] : is(b).concat(lastSeenText(b) === T && b.returnedAt === at && is(c).join() === is(b).join()); };
+  assert.deepEqual(is(acceptReturn(next(), done, 'pc1')), ['completed', undefined, text]); assert.deepEqual(is(acceptReturn(next({ updatedTimestamp: 100000 }), done, 'pc1')), ['completed', undefined, text]);      // しまう前（書いた時刻は、まだ前のまま）
+  assert.deepEqual(shut({}), ['completed', undefined, text, true]); assert.equal(shut({ updatedTimestamp: 109999 })[3], true); assert.equal(shut({ content: T + 'あ'.repeat(60) })[3], true); assert.equal(shut({ content: 'がっこうへ行きました。楽しかったです。', title: '題名' })[3], true);
+  // 10 秒よりあと・60 字より多い・絵や本の見た目も変えた・時計がもどった → 先生が見たものとは、ちがう
+  for (const o of [{ updatedTimestamp: 110000 }, { content: T + 'あ'.repeat(61) }, { title: '題', content: 'い' + T + 'あ'.repeat(45) }, { pics: [PIC(1)] }, { book: { color: 'red', text: 'm' } }, { updatedTimestamp: 99999 }]) assert.deepEqual(shut(o), ['rework', 'before'], JSON.stringify(o));
+  assert.deepEqual(is(acceptReturn(next({ clientId: 'home' }), done, 'home')), ['rework', 'completed', text]); assert.equal(fromStudent(done, next({ clientId: 'home' })), done);      // べつの端末のもの
+  // 長い文のまんなかに打っていても
+  { const long = (s) => 'あ'.repeat(90) + s + 'い'.repeat(90), seen = giveBack(work({ clientId: 'pc1', content: long(''), updatedTimestamp: 100000 }), 'completed', []), d = next({ content: long('うえ') }); assert.equal(fromStudent(seen, d).content, d.content); assert.equal(acceptReturn(d, seen, 'pc1').status, 'completed'); }
+  assert.deepEqual(shut({ content: T, title: 'あ'.repeat(70) }), ['rework', 'before']);
+  // 先生が前に見たのが、べつの端末の「再提出」でも、同じ。べつの端末の「完了」だったなら、まだ見ていないつづきなので、とじない
+  { const was = (elsewhere) => [is(acceptReturn(next({ status: 'rework', elsewhere }), done, 'pc1')).slice(0, 2), fromStudent(done, admitWork({ ...next({ status: 'rework' }), elsewhere })) !== done]; assert.deepEqual(was('rework'), [['completed', undefined], true]); for (const x of ['completed', 'before']) assert.deepEqual(was(x), [['rework', 'before'], false]); }
+  // どの端末で書いたか分からないもの・べつの端末のものは、すぐあとに書いたものでも、見たことにしない
+  for (const [p, q] of [[undefined, undefined], ['pc1', 'home'], [undefined, 'pc1']]) assert.equal(joinDesk({ ...done, clientId: p }, next({ clientId: q })).status, 'draft'); assert.equal(fromStudent({ ...done, clientId: undefined }, next({ clientId: undefined })).content, T);
+  // 受けとったあとで、また届いたものは、受けとったものではなく、先生が見た文とくらべる
+  const one = fromStudent(done, next({ content: T + 'あ'.repeat(40) })), two = (n) => fromStudent(one, next({ content: T + 'あ'.repeat(n), updatedTimestamp: 106000 })); assert.equal(two(60).content.length, T.length + 60); assert.equal(two(61), one);
+  // 先生が 2 つのタブで開いていても
+  assert.deepEqual([joinDesk(done, next()).status, joinDesk(next(), done).status, joinDesk(next({ updatedTimestamp: 200000 }), done).status], ['completed', 'completed', 'draft']);
+});
+
+test('先生がまだ見ていない文は、家の控えを読みこんでも「完了」にならない', () => {
+  const old = work({ clientId: 'pc1', updatedTimestamp: 100000 }), done = giveBack(pen(old, [item('a', 0, 1)]), 'completed', [item('a', 0, 1)]), back = giveBack(pen(old, [item('a', 0, 1)]), 'rework', [item('a', 0, 1)]);
+  for (const status of ['draft', 'rework', 'submitted']) for (const how of [(x, y) => joinDesk(x, y), (x, y) => joinDesk(y, x), (x, y) => mergeLists([x], [y]).list[0], (x, y) => fromFile(x, y)]) {
+    const mine = work({ clientId: 'pc1', status, content: '新しい文', updatedTimestamp: 200000 }), d = how(mine, done); assert.deepEqual([d.status, d.content, items(d).length, d.returnedAt], [status, '新しい文', 1, done.returnedAt], status);
+    assert.equal(how(mine, back).status, status === 'submitted' ? 'submitted' : 'rework'); assert.equal(how({ ...mine, content: T }, done).status, 'completed');      // 直すところがあるのは、新しい文でも同じ。同じ文なら、もう見ている
+  }
+  // 新しい文のほうが、もう「完了」なら、前の文を読みこんでも、何も変わらない（同じものを返す。変わったことにすると、タブどうしで、しまい合いつづける）
+  const seen = giveBack(work({ clientId: 'pc1', content: '新しい文', updatedTimestamp: 200000 }), 'completed', []); for (const x of [old, { ...done, returnedAt: 5, teacherAt: 5 }]) { assert.equal(joinDesk(seen, x), seen); assert.equal(joinDesk(x, seen), seen); assert.deepEqual([mergeLists([seen], [x]).same, mergeLists([seen], [x]).renewed], [1, 0]); }
+});
+
+test('もう出したことのある前の作品は、べつの端末のつづきが「完了」になったら、いっしょに「完了」。もう一度出して、置きかえてしまわないように', () => {
+  const first = giveBack(work({ clientId: 'pc1', updatedTimestamp: 100000 }), 'rework', []), home = (o) => giveBack(work({ clientId: 'home', content: '家で書いたつづき', updatedTimestamp: 900000, teacherAt: first.returnedAt, ...o }), 'completed', []), got = (mine, back = home(), me = 'pc1') => { const d = acceptReturn(mine, back, me); return [d.status, d.elsewhere]; }, shut = ['completed', 'completed'], open = ['rework', 'completed'];
+  const back = acceptReturn(work({ clientId: 'pc1', status: 'submitted', updatedTimestamp: 100000 }), first, 'pc1'); assert.equal(back.handed, handNo(back)); assert.deepEqual(got(back), shut);      // 「再提出」で返ってきたまま
+  const { handed, ...before } = back; assert.deepEqual(got(before), shut);      // 前の版で返ってきたもの（handed が無い）
+  assert.deepEqual(got({ ...work({ clientId: 'pc1', status: 'draft', updatedTimestamp: 100000 }), handed: handNo(work()) }), shut);      // 提出を取り消しただけ
+  const draw = (n) => ({ pics: [PIC(n)] }); { const a = acceptReturn(work({ clientId: 'pc1', status: 'draft', ...draw(1), updatedTimestamp: 100000 }), giveBack(work({ clientId: 'home', ...draw(2), updatedTimestamp: 200000 }), 'rework', []), 'pc1'); assert.deepEqual([a.handed, a.elsewhere], [0, 'rework']); assert.deepEqual(got(a, home({ teacherAt: a.returnedAt })), open); }      // べつの端末の、文は同じで、絵がちがうものが返ってきていた
+  assert.deepEqual(got({ ...before, updatedTimestamp: before.returnedAt + 1, title: '新しい題' }, home({ updatedTimestamp: before.returnedAt + 9 })), open);      // 前の版で返ってきたあとで、題名だけを直した
+  { const old = acceptReturn(work({ clientId: 'pc1', status: 'submitted', updatedTimestamp: 100000 }), giveBack(work({ clientId: 'home', content: '家の文', updatedTimestamp: 200000 }), 'rework', []), 'pc1'); assert.deepEqual([old.status, old.elsewhere, old.handed], ['rework', 'rework', handNo(old)]); assert.deepEqual(got(old, home({ teacherAt: old.returnedAt })), shut); }      // 前の版で提出したままのもの
+  // べつの端末で、絵だけを変えて出し直したもの（まだ返していない）が、先に届いていた。文は同じでも、この端末の絵は、まだ出していない
+  { const a = acceptReturn(work({ clientId: 'pc1', status: 'draft', pics: [PIC(1)], updatedTimestamp: 100 }), { ...first, clientId: 'home', pics: [PIC(2)], status: 'submitted', updatedTimestamp: 900 }, 'pc1'); assert.deepEqual([a.status, a.elsewhere, a.handed], ['draft', 'submitted', 0]); assert.deepEqual(got(a, home({ teacherAt: a.returnedAt, pics: [PIC(2)], content: T })), open); }
+  { const a = acceptReturn(work({ clientId: 'home', status: 'rework', updatedTimestamp: 100000 }), work({ clientId: 'home', updatedTimestamp: 200000, teacherAt: 5 }), 'pc1'); assert.equal(a.handed, handNo(a)); }      // 同じものが、べつの端末から出してある
+  // 返してもらったファイルを、時計がおくれている端末で開いて、絵だけを変えた（書いた時刻が、返した時刻より前になる）
+  { const { handed, ...file } = first, kept = { ...file, handed: handMark(file) }; assert.equal(kept.handed, handNo(first)); assert.deepEqual(got({ ...kept, clientId: 'pc2' }, home(), 'pc2'), shut); assert.deepEqual(got({ ...kept, clientId: 'pc2', pics: [PIC(1)], updatedTimestamp: 100001 }, home(), 'pc2'), open); }
+  assert.deepEqual([work(), work({ status: 'draft' }), { ...work({ status: 'draft' }), handed: 7 }].map(handMark), [handNo(work()), 0, 7]);
+  assert.deepEqual(got(work({ clientId: undefined, status: 'draft' })), open);      // どの端末で書いたか分からないものは、この子の文
+  // 書き直したもの（文でも、題名でも、絵でも）・一度も出していないもの・先生が見たのが、それより前の文のときは、書ける
+  for (const o of [{ content: '直した文' }, { title: '新しい題' }, { pics: [PIC(1)] }]) assert.deepEqual(got({ ...back, ...o }), open, JSON.stringify(o)); assert.deepEqual(got({ ...before, content: '直した文' }), open); assert.deepEqual(got(work({ clientId: 'pc1', status: 'draft' })), open); assert.deepEqual(got(back, home({ updatedTimestamp: 50000 })), open);
+  // ファイルを開いただけの端末（書いたのは、べつの端末）
+  const copy = work({ clientId: 'pc1', fileFrom: 'pc1', status: 'rework' }); assert.deepEqual(got(copy, home(), 'pc2'), shut); assert.deepEqual(got({ ...copy, clientId: 'pc2' }, home(), 'pc2'), open);
+  assert.equal(acceptReturn(back, home(), 'pc1').handed, back.handed); assert.equal(acceptReturn(undefined, first, 'pc1').handed, handNo(first)); assert.ok(!('handed' in acceptReturn(work({ status: 'draft' }), work({ status: 'draft' }), 'pc1')));
+  for (const [a, b] of [[work(), work({ memo: { a: 'メモ', b: '', c: '' }, class: '4年1組', name: 'x', updatedTimestamp: 5 })]]) assert.equal(handNo(a), handNo(b)); assert.equal(new Set([work(), work({ content: 'x' }), work({ title: 'x' }), work({ pics: [PIC(1)] }), work({ pics: [PIC(2)] }), work({ book: { color: 'red', text: 'm' } })].map(handNo)).size, 6);
+  assert.ok(!('handed' in admitWork({ ...back }))); assert.equal(normalizeDraft(back).handed, back.handed);      // ほかの端末のものは、信じない
+});
+
+test('先生が見たほうをえらんで「完了」になるとき、まだ見てもらっていない文は、べつの作品として残る', () => {
+  const mine = work({ clientId: 'pc1', fileFrom: 'pc9', status: 'rework', content: 'まだ出していない文', updatedTimestamp: 500, memo: { a: 'メモ', b: '', c: '' } }), done = (o) => ({ ...mine, content: '先生が見た文', status: 'completed', ...o });
+  const x = keepOld(mine, done(), 'pc1'); for (const k of [...OWN_KEYS, 'clientId', 'fileFrom', 'updatedTimestamp']) assert.deepEqual(x[k], mine[k], k); assert.notEqual(x.id, mine.id); assert.deepEqual([x.status, x.deletedAt], ['draft', undefined]);
+  // 「完了」にならない・もう「完了」だった・同じ文・何も書いていない → 何も残さない（前の文は「前の文にもどす」にある）
+  for (const [a, b] of [[mine, done({ status: 'rework' })], [{ ...mine, status: 'completed' }, done()], [mine, { ...mine, status: 'completed' }], [{ ...mine, title: '', content: ' ', memo: undefined }, done()]]) assert.equal(keepOld(a, b, 'pc1'), null);
+  // ファイルを開いて「完了」になるとき。もう出したことのある前の文・開いただけの文なら、残さない
+  const file = done({ updatedTimestamp: 900 }); assert.ok(keepOld(mine, file, 'pc1')); for (const old of [{ ...mine, status: 'submitted' }, { ...mine, handed: handNo(mine) }, { ...mine, clientId: 'pc9' }]) assert.equal(keepOld(old, file, 'pc1'), null); assert.ok(keepOld({ ...mine, handed: handNo(mine) }, done({ updatedTimestamp: 400 }), 'pc1'));
+  assert.equal(keepOld({ ...mine, deletedAt: 77 }, file, 'pc1').deletedAt, 77);      // ごみ箱にあったものは、ごみ箱に
 });
 
 test('「完了」にした作品に、先生がまだ見ていない文のファイルが来たら、提出として受けとる。児童の端末で「完了」になっていても', () => {
@@ -256,11 +329,13 @@ test('先生が家で前の文を返していても、学校で出し直され�
   const back = (status) => giveBack(pen(work({ clientId: 'pc1' }), [item('a', 0, 1)]), status, [item('a', 0, 1)]), newer = (o) => work({ clientId: 'pc1', content: '出し直した文', updatedTimestamp: 300, ...o });
   for (const status of ['completed', 'rework']) for (const [x, y] of [[newer(), back(status)], [back(status), newer()]]) { const d = joinDesk(x, y); assert.deepEqual([d.status, d.content, items(d).length], ['submitted', '出し直した文', 1], status); assert.equal(joinDesk(d, back(status)).status, 'submitted'); }
   assert.equal(joinDesk(newer({ content: T }), back('completed')).status, 'completed'); assert.equal(joinDesk(newer({ status: 'draft' }), back('rework')).status, 'rework');      // 同じ文・まだ出していないもの
+  // 児童が持ってきたファイル（1 つずつでも、ぜんぶまとめてでも）と、先生の控えから読みこんだときも
+  for (const status of ['completed', 'rework']) for (const d of [fromFile(newer(), back(status)), mergeLists([newer()], [back(status)], true).list[0], mergeLists([newer()], [back(status)]).list[0]]) assert.deepEqual([d.status, d.content, items(d).length], ['submitted', '出し直した文', 1], status);
   const seen = giveBack(newer(), 'completed', []); assert.equal(joinDesk(newer(), seen).status, 'completed'); assert.equal(joinDesk(seen, newer()), seen);      // 先生が見た文そのもの（2 つのタブ）
 });
 
 test('赤ペンと本だなは、べつべつにくらべる：返したファイルを開いても、もらった感想は消えない。感想が来ただけでは、返却が届いたことにも、届いていないことにも、ならない', () => {
-  const t = (d, teacherAt, returnedAt) => ({ ...d, teacherAt, returnedAt }), here = (o) => work({ clientId: 'pc1', status: 'rework', updatedTimestamp: 900, returnedAt: 100, teacherAt: 100, note: '前のひとこと', voices: [voice('v1')], shelfAt: 500, ...o });
+  const t = (d, teacherAt, returnedAt) => ({ ...d, teacherAt, returnedAt }), here = (o) => work({ clientId: 'pc1', status: 'rework', updatedTimestamp: 900000, returnedAt: 100, teacherAt: 100, note: '前のひとこと', voices: [voice('v1')], shelfAt: 500, ...o });
   const file = (o) => ({ ...t(giveBack(work({ clientId: 'pc1', content: '前に出した文', note: '新しいひとこと', updatedTimestamp: 300 }), 'completed', []), 400, 400), ...o }), is = (d) => [d.note, d.status, ids(d).join(), d.shelfAt];
   // 返却は新しい・感想は前のまま → 返却だけ    どちらも新しい → どちらも    感想だけ新しい → 感想だけ    どちらも前のもの → 何も変わらない
   assert.deepEqual(is(openCopy(here(), file(), 'pc1')), ['新しいひとこと', 'rework', 'v1', 500]); assert.equal(openCopy(here(), file(), 'pc1').elsewhere, 'before'); assert.deepEqual(is(openCopy(here(), file({ voices: [voice('v1'), voice('v2')], shelfAt: 600 }), 'pc1')), ['新しいひとこと', 'rework', 'v1,v2', 600]);
@@ -277,10 +352,10 @@ test('赤ペンと本だなは、べつべつにくらべる：返したファ�
 });
 
 test('絵が消えるときに、ごみ箱へ入れておくもの。友だちの作品だったときに、この端末で書いたものに見えないようにする', () => {
-  const old = work({ clientId: 'pc1', fileFrom: 'pc9', pics: [PIC(1), PIC(2)], memo: { a: 'メモ', b: '', c: '' }, book: { color: 'red', text: 'm' }, note: 'ひとこと', returnedAt: 5, pub: PUB, voices: [voice('v1')] }), x = keepPics(old, { ...old, pics: [PIC(2)] });
+  const old = work({ clientId: 'pc1', fileFrom: 'pc9', pics: [PIC(1), PIC(2)], memo: { a: 'メモ', b: '', c: '' }, book: { color: 'red', text: 'm' }, note: 'ひとこと', returnedAt: 5, pub: PUB, voices: [voice('v1')] }), x = keepOld(old, { ...old, pics: [PIC(2)] }, 'pc1');
   for (const k of [...OWN_KEYS, 'clientId', 'fileFrom', 'updatedTimestamp']) assert.deepEqual(x[k], old[k], k); assert.ok(x.deletedAt > 0); assert.notEqual(x.id, old.id); assert.deepEqual([x.status, x.note], ['draft', '']); for (const k of ['returnedAt', 'pub', 'voices', 'elsewhere']) assert.ok(!(k in x), k);
-  for (const next of [old, { ...old, pics: [PIC(2), PIC(3), PIC(1)] }, { ...old, content: 'べつの文' }]) assert.equal(keepPics(old, next), null); assert.equal(keepPics(work({}), old), null); assert.ok(keepPics(old, { ...old, pics: undefined }));
-  const friend = work({ clientId: 'pc1', pics: [PIC(1)] }), mine = work({ id: 'a', name: 'はると', clientId: 'pc2' }), bin = keepPics(friend, { ...friend, pics: undefined });
+  for (const next of [old, { ...old, pics: [PIC(2), PIC(3), PIC(1)] }, { ...old, content: 'べつの文' }]) assert.equal(keepOld(old, next, 'pc1'), null); assert.equal(keepOld(work({}), old, 'pc1'), null); assert.ok(keepOld(old, { ...old, pics: undefined }, 'pc1'));
+  const friend = work({ clientId: 'pc1', pics: [PIC(1)] }), mine = work({ id: 'a', name: 'はると', clientId: 'pc2' }), bin = keepOld(friend, { ...friend, pics: undefined }, 'pc2');
   assert.deepEqual(Object.values(holding([bin, friend, mine], 'pc2')).map(([no]) => no !== null), [false, false, true]); assert.equal(isMyWork([bin, friend, mine], friend, friend, 'pc2'), false); assert.equal(justLooking([bin, friend, mine], friend, 'pc2'), true);
   const twin = twinOf(old); assert.deepEqual([twin.clientId, twin.status, twin.deletedAt], [undefined, 'draft', undefined]); assert.deepEqual(twin.pics, old.pics);
 });
@@ -495,4 +570,16 @@ test('出してある作品が書き直されたら、見えなくなる。先�
   const done = giveBack(redo, 'completed', []); assert.equal(isOut(done), true); assert.equal(done.pub.id, out.pub.id);
   const same = fromStudent(back, work({ status: 'submitted', updatedTimestamp: 200, returnedAt: back.returnedAt })); assert.equal(isOut(same), true);        // 何も変えずに出し直したなら、先生が見たもの
   assert.ok(!giveBack(work({}), 'completed', []).pub);       // 出していない作品は、完了にしても、出ない
+});
+
+test('先生が見たほうと同じになったときの状態は、先生が見たほうに合わせる', () => {
+  const met = (status, elsewhere) => metStatus({ status, elsewhere });
+  assert.deepEqual([met('draft', 'completed'), met('rework', 'before'), met('completed', 'completed')], ['completed', 'completed', 'completed']);
+  assert.deepEqual([met('completed', 'submitted'), met('completed', 'rework'), met('completed', 'draft')], ['submitted', 'rework', 'draft']);      // べつの端末から、もう一度出したもの・そのあと「再提出」になったもの
+  assert.deepEqual([met('rework', 'rework'), met('draft', 'rework'), met('rework', 'submitted'), met('draft', 'draft')], ['rework', 'draft', 'rework', 'draft']);
+});
+
+test('前に返した文は、赤ペンと組でうつる。べつべつにすると、もっと前の文とくらべてしまう', () => {
+  const desk = { ...pen(work({ content: 'い'.repeat(9) }), [item('a', 0, 1)]), returnedText: '先生の端末の、前の文', teacherAt: 500 }, kid = (teacherAt) => ({ ...work({ clientId: 'pc1', content: 'う'.repeat(9), updatedTimestamp: 300, returnedText: '児童の端末の、前の文', teacherAt }), correction: pen(work(), [item('b', 0, 1)]).correction });
+  assert.deepEqual([500, 900].map(t => { const d = fromStudent(desk, kid(t)); return [d.returnedText, items(d)[0].id]; }), [['先生の端末の、前の文', 'a'], ['児童の端末の、前の文', 'b']]);
 });

@@ -713,18 +713,20 @@ const fromStudent = (mine, {
   shelfAt,
   elsewhere,
   ...theirs
-}, since = 0) => {
+}) => {
   if (!mine) return theirs;
   const other = mine.clientId && theirs.clientId && mine.clientId !== theirs.clientId && theirs.status !== 'submitted';
   if (other) {
     if (written(theirs) < written(mine)) return mine;
-    if (written(theirs) === written(mine) ? mine.fileFrom !== theirs.clientId : mine.status === 'submitted' || mine.status === 'completed') return mine;
+    if (written(theirs) === written(mine) ? mine.fileFrom !== theirs.clientId : mine.status === 'submitted') return mine;
   }
   const back = mine.returnedAt || 0,
     seen = theirs.returnedAt || 0;
-  if (mine.status === 'completed' && theirs.status !== 'submitted' && written(theirs) !== written(mine) && (doneApart({
+  const shut = mine.status === 'completed' && theirs.status !== 'submitted',
+    known = seen <= back;
+  if (shut && written(theirs) !== written(mine) && (doneApart({
     elsewhere
-  }) || seen === back || seen < back && since > back)) return mine;
+  }) || known && !justTyped(mine, theirs))) return mine;
   const word = (theirs.teacherAt || 0) > (mine.teacherAt || 0) ? theirs : mine;
   let correction = theirs.correction;
   if (word === mine && mine.correction) {
@@ -735,7 +737,7 @@ const fromStudent = (mine, {
       items: withDone(a.items, b.items)
     });
   }
-  const still = back > seen && theirs.status !== 'submitted' || other && mine.status === 'submitted';
+  const still = shut && known || back > seen && theirs.status !== 'submitted' || other && mine.status === 'submitted';
   return {
     ...mine,
     ...theirs,
@@ -745,7 +747,7 @@ const fromStudent = (mine, {
     stamp: word.stamp,
     teacherAt: later(mine.teacherAt, theirs.teacherAt),
     returnedAt: later(mine.returnedAt, theirs.returnedAt),
-    returnedText: mine.returnedText !== undefined ? mine.returnedText : theirs.returnedText,
+    returnedText: (word === mine && mine.correction ? mine : theirs).returnedText,
     gotAt: mine.gotAt,
     status: still ? mine.status : theirs.status
   };
@@ -762,22 +764,41 @@ const joinCopies = (x, y, shelves = laterShelf) => {
     ...(shelf || shelfPart(a))
   } : a;
 };
-const joinDesk = (x, y) => {
-  const d = joinCopies(x, y, bothShelves),
+const joinDesk = (x, y, shelves = bothShelves) => {
+  const d = joinCopies(x, y, shelves),
     [a, b] = written(y) > written(x) ? [y, x] : [x, y];
-  return a.status === 'submitted' && RETURNED_STATUSES.includes(d.status) && !sameWork(a, b, SEEN_KEYS) ? {
+  return d.status !== a.status && (a.status === 'submitted' || d.status === 'completed' && !justTyped(b, a)) && !sameWork(a, b, SEEN_KEYS) ? {
     ...d,
-    status: 'submitted'
+    status: a.status
   } : d;
 };
 const OWN_KEYS = ['title', 'class', 'name', 'content', 'memo', 'pics', 'book'];
 const signOf = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => p < q ? -1 : 1)) : x);
+const numOf = text => {
+  let n = 0;
+  for (const c of text) n = Math.imul(n, 31) + c.codePointAt(0) | 0;
+  return n;
+};
 const sameWork = (a, b, keys = [...OWN_KEYS, 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt']) => keys.every(k => a[k] === b[k] || signOf(a[k]) === signOf(b[k]));
+const gapOf = (p, q) => {
+  const n = Math.min(p.length, q.length);
+  let i = 0,
+    j = 0;
+  while (i < n && p[i] === q[i]) i++;
+  while (j < n - i && p[p.length - 1 - j] === q[q.length - 1 - j]) j++;
+  return Math.max(p.length, q.length) - i - j;
+};
+const SOON = 10000,
+  FEW = 60;
+const justTyped = (done, next) => {
+  const t = written(next) - written(done);
+  return !!done.clientId && done.clientId === next.clientId && t >= 0 && t < SOON && sameWork(done, next, ['pics', 'book']) && gapOf(done.title, next.title) + gapOf(lastSeenText(done) || done.content, next.content) <= FEW;
+};
 const fromFile = (mine, {
   elsewhere,
   ...d
 }) => {
-  if (mine && !(written(d) > written(mine) || written(d) === written(mine) && mine.status === 'draft')) return joinCopies(mine, d, () => null);
+  if (mine && !(written(d) > written(mine) || written(d) === written(mine) && mine.status === 'draft')) return joinDesk(mine, d, () => null);
   const wrote = d.status === 'draft' || d.status === 'rework' && (written(d) > (d.returnedAt || 0) || elsewhere);
   const unread = mine && mine.status === 'completed' && !(d.returnedAt > (mine.returnedAt || 0)) && !sameWork(d, mine, SEEN_KEYS);
   return fromStudent(mine, wrote || unread ? {
@@ -812,11 +833,7 @@ const forStudent = (raw, names = true) => {
     id: sourceId
   } : d;
 };
-const nameNo = d => {
-  let n = 0;
-  for (const c of `${d.sourceId || d.id}\n${bare(d.name)}`) n = Math.imul(n, 31) + c.codePointAt(0) | 0;
-  return n;
-};
+const nameNo = d => numOf(`${d.sourceId || d.id}\n${bare(d.name)}`);
 const ours = (list, me) => {
   const here = new Map(),
     count = new Map();
@@ -872,21 +889,32 @@ const owing = (list, guests, away) => list.filter(d => d.shelfAt || RETURNED_STA
 }));
 const isMyWork = (list, mine, theirs, me) => !theirs.clientId || theirs.clientId === me || !!mine && bare(mine.name) === bare(theirs.name) && ours(list, me)(mine);
 const SEEN_KEYS = ['title', 'content', 'pics', 'book'];
-const acceptReturn = (mine, theirs, me, late) => {
+const handNo = d => numOf(signOf(SEEN_KEYS.map(k => d[k])));
+const handedIn = d => d.status === 'submitted' || (d.handed !== undefined ? d.handed === handNo(d) : d.returnedAt > written(d) && lastSeenText(d) === d.content);
+const handMark = d => handedIn(d) ? handNo(d) : d.handed || 0;
+const behind = (mine, done, me) => written(done) > written(mine) && (handedIn(mine) || !!mine.clientId && mine.clientId !== me);
+const acceptReturn = (mine, theirs, me) => {
   const d = fromTeacher(mine, theirs),
     apart = !!mine && !sameWork(theirs, mine, SEEN_KEYS);
-  const before = apart && theirs.status === 'completed' && (mine.elsewhere === 'before' || late && isFresh(mine, theirs));
+  const before = apart && theirs.status === 'completed' && (doneApart(mine) || isFresh(mine, theirs) && (mine.status === 'submitted' || !justTyped(theirs, mine)));
   d.elsewhere = apart && theirs.clientId && theirs.clientId !== me ? theirs.status : before ? 'before' : undefined;
-  if (d.elsewhere && d.status === 'completed' && mine.status !== 'completed' && !(mine.status === 'submitted' && written(theirs) > written(mine))) d.status = 'rework';
+  if (apart || theirs.status !== 'draft') d.handed = apart ? handMark(mine) : handNo(d);
+  if (d.elsewhere && d.status === 'completed' && mine.status !== 'completed' && !behind(mine, theirs, me)) d.status = 'rework';
   return d;
 };
 const doneApart = d => d.elsewhere === 'completed' || d.elsewhere === 'before';
+const metStatus = d => doneApart(d) ? 'completed' : d.status === 'completed' ? d.elsewhere : d.status;
 const openCopy = (mine, d, me) => {
-  if (written(d) <= written(mine) && penTime(d) > penTime(mine)) return {
-    ...acceptReturn(mine, d, me, true),
-    gotAt: d.gotAt,
-    ...(laterShelf(mine, d) || shelfPart(mine))
-  };
+  if (written(d) <= written(mine) && penTime(d) > penTime(mine)) {
+    const x = acceptReturn(mine, d, me),
+      sent = mine.status === 'submitted' && !sameWork(d, mine, SEEN_KEYS);
+    return {
+      ...x,
+      status: sent ? 'submitted' : x.status,
+      gotAt: d.gotAt,
+      ...(laterShelf(mine, d) || shelfPart(mine))
+    };
+  }
   const one = joinCopies(mine, d);
   return one.status === 'completed' && mine.status === 'completed' && d.status !== 'completed' && written(d) > written(mine) && !sameWork(d, mine, SEEN_KEYS) ? {
     ...one,
@@ -898,15 +926,16 @@ const twinOf = d => normalizeDraft({
   id: uuid(),
   ...Object.fromEntries(OWN_KEYS.map(k => [k, d[k]]))
 });
-const keepPics = (old, next) => {
-  const have = new Set(picIdsOf(next));
-  return picIdsOf(old).every(id => have.has(id)) ? null : {
+const keepOld = (old, next, me) => {
+  const have = new Set(picIdsOf(next)),
+    stay = next.status === 'completed' && old.status !== 'completed' && hasWriting(old) && !sameWork(old, next, SEEN_KEYS) && !behind(old, next, me);
+  return stay || !picIdsOf(old).every(id => have.has(id)) ? {
     ...twinOf(old),
     clientId: old.clientId,
     fileFrom: old.fileFrom,
     updatedTimestamp: old.updatedTimestamp,
-    deletedAt: Date.now()
-  };
+    deletedAt: stay ? old.deletedAt : Date.now()
+  } : null;
 };
 const lastSeenText = d => typeof d.returnedText === 'string' ? d.returnedText : parseCorrectionData(d.correction, '').baseText;
 const pack = (baseText, items) => JSON.stringify({
@@ -1380,8 +1409,7 @@ class RoomHost {
         key: str(meta.clientId, 60) || conn.peer,
         v: Number(meta.v) || 1,
         conn,
-        at: Date.now(),
-        since: Date.now()
+        at: Date.now()
       };
     const enter = () => {
       const old = this.guests.get(g.key);
@@ -5981,7 +6009,8 @@ const oldOnes = (d, locked) => {
     top = d.elsewhere && all.find(x => x.elsewhere);
   return all.map(x => x === top ? {
     ...x,
-    seen: true
+    seen: true,
+    done: doneApart(d)
   } : x).filter(x => (x.seen || !locked) && !sameWork({
     ...d,
     ...partOf(x)
@@ -5995,7 +6024,7 @@ const meet = d => {
   }, d, SEEN_KEYS) ? {
     ...d,
     elsewhere: undefined,
-    status: doneApart(d) ? 'completed' : d.status
+    status: metStatus(d)
   } : d;
 };
 const HistoryModal = ({
@@ -6025,7 +6054,9 @@ const HistoryModal = ({
   className: "ml-2 text-sm"
 }, countChars(x.text), "\u5B57", x.pics && x.pics.length ? furi(`・さし{絵|え} ${x.pics.length}まい`) : ''), x.pics && React.createElement("span", {
   className: "block text-sm font-bold break-all"
-}, x.title || 'だいめい なし'), React.createElement("span", {
+}, x.title || 'だいめい なし'), x.done && !locked && React.createElement("span", {
+  className: "block text-sm font-bold text-emerald-900"
+}, furi('えらぶと「{完了|かんりょう}」に なります。いまの ぶんは「{作品|さくひん}」に のこります。')), React.createElement("span", {
   className: "block text-sm text-slate-700 line-clamp-2"
 }, "\u2026", x.text.trim().slice(-70))))))));
 const StudentSettings = ({
@@ -6446,12 +6477,22 @@ const StudentApp = ({
         list: upsert(now.current.list, {
           ...d,
           ...patch,
-          ...stampTime(d)
+          ...stampTime(d),
+          clientId
         })
       });
       store();
     }
     return true;
+  };
+  const unkeep = x => {
+    const y = x && !x.deletedAt && now.current.list.find(z => z.id === x.id);
+    if (y && sameWork(y, x, OWN_KEYS)) {
+      put({
+        list: now.current.list.filter(z => z !== y)
+      });
+      store();
+    }
   };
   const pickOld = (d, x) => {
     const next = meet({
@@ -6466,7 +6507,7 @@ const StudentApp = ({
           status: next.status
         })
       },
-      old = keepPics(d, next);
+      old = keepOld(d, next, clientId);
     if (old) {
       put({
         list: [old, ...now.current.list]
@@ -6476,9 +6517,12 @@ const StudentApp = ({
     moveCaret(x.text.length);
     write(x.text, part, met);
     remember(d.content, d.id, x.pics && wholeOf(d));
-    toast(met ? `{先生|せんせい}が 見た ほうに しました。${old ? 'さっきの {作品|さくひん}は、ごみ{箱|ばこ}に あります。' : ''}` : '{前|まえ}の文に もどしました', 'success', {
+    toast(met ? `{先生|せんせい}が 見た ほうに しました。${old ? `さっきの {作品|さくひん}は${old.deletedAt ? '、ごみ{箱|ばこ}' : '「{作品|さくひん}」'}に あります。` : ''}` : '{前|まえ}の文に もどしました', 'success', {
       label: '{取|と}り{消|け}す',
-      run: () => revert(d.id, () => write(d.content, Object.fromEntries(Object.keys(part).map(k => [k, d[k]])), met), met)
+      run: () => revert(d.id, () => {
+        write(d.content, Object.fromEntries(Object.keys(part).map(k => [k, d[k]])), met);
+        unkeep(old);
+      }, met)
     });
   };
   const copy = d => {
@@ -6567,14 +6611,15 @@ const StudentApp = ({
     const from = now.current.draft,
       done = [],
       kept = [],
-      undo = [];
-    let list = now.current.list,
-      binned = false;
+      undo = [],
+      spare = [];
+    let list = now.current.list;
     for (const w of works) {
-      const d = w.status === 'submitted' ? {
+      const d = {
           ...w,
-          status: w.returnedAt ? 'rework' : 'draft'
-        } : w,
+          status: w.status !== 'submitted' ? w.status : w.returnedAt ? 'rework' : 'draft',
+          handed: handMark(w)
+        },
         mine = list.find(x => x.id === d.id);
       let x = mine ? openCopy(mine, d, clientId) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? {
         ...d,
@@ -6586,15 +6631,15 @@ const StudentApp = ({
       if (mine && !sameWork(x, mine, OWN_KEYS)) {
         if (!sameWork(x, mine, SEEN_KEYS)) remember(mine.content, mine.id, wholeOf(mine));
         undo.push(mine);
-        const old = keepPics(mine, x);
-        if (old) {
-          binned = true;
-          list = [old, ...list];
-        }
       }
       const back = mine && x.elsewhere && penTime(d) > penTime(mine);
       if (back || mine && x.elsewhere && !mine.elsewhere) rememberSeen(back ? d : mine, x.elsewhere);
       x = meet(x);
+      const old = mine && keepOld(mine, x, clientId);
+      if (old) {
+        spare.push(old);
+        list = [old, ...list];
+      }
       const next = {
         ...x,
         deletedAt: undefined,
@@ -6615,9 +6660,15 @@ const StudentApp = ({
         const w = kept[0];
         copy(w);
       }
-    });else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${binned ? 'この{端末|たんまつ}に あった ほうは、ごみ{箱|ばこ}に あります。' : undo.some(d => d.content !== list.find(x => x.id === d.id).content) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success', works.length === 1 ? {
+    });else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${spare.length ? `この{端末|たんまつ}に あった ほうは${spare.every(x => x.deletedAt) ? '、ごみ{箱|ばこ}' : '「{作品|さくひん}」'}に あります。` : undo.some(d => {
+      const x = list.find(y => y.id === d.id);
+      return !isLocked(x) && d.content !== x.content;
+    }) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success', works.length === 1 ? {
       label: 'もどす',
-      run: () => revert(undo[0].id, () => write(undo[0].content, Object.fromEntries([...OWN_KEYS, 'elsewhere', 'status'].map(k => [k, undo[0][k]])), true), true)
+      run: () => revert(undo[0].id, () => {
+        write(undo[0].content, Object.fromEntries([...OWN_KEYS, 'elsewhere', 'status', 'handed'].map(k => [k, undo[0][k]])), true);
+        unkeep(spare[0]);
+      }, true)
     } : undefined);else tell(works.length > 1 ? `${works.length}こ {読|よ}みこみました。` : '{読|よ}みこみました。');
   };
   const isMine = id => picIdsOf(now.current.draft, ...now.current.list, ...load(HISTORY_KEY, [])).includes(id);
@@ -6661,8 +6712,9 @@ const StudentApp = ({
       mail.stop();
     };
   }, []);
-  const takeReturn = (raw, late) => {
+  const takeReturn = raw => {
     if (!raw || typeof raw !== 'object' || !str(raw.id)) return;
+    if (now.current.draft.id === raw.id) commit();
     const theirs = withReturnTime(admitDraft(guest.v < 2 ? {
         ...raw,
         returnedAt: undefined,
@@ -6671,7 +6723,7 @@ const StudentApp = ({
       mine = now.current.draft.id === theirs.id ? now.current.draft : now.current.list.find(x => x.id === theirs.id);
     if (!isMyWork(now.current.list, mine, theirs, clientId)) return;
     const active = now.current.draft.id === theirs.id,
-      d = acceptReturn(mine, theirs, clientId, late);
+      d = acceptReturn(mine, theirs, clientId);
     if (d.elsewhere) rememberSeen(theirs, d.elsewhere);
     const back = isReturned(d) && d.returnedAt !== (mine && mine.returnedAt);
     if (back) d.deletedAt = undefined;
@@ -6689,6 +6741,13 @@ const StudentApp = ({
       type: 'got',
       id: d.id,
       at: theirs.returnedAt || 0
+    });
+    if (guest.v >= 2 && back && mine && d.status === 'completed' && !d.elsewhere && !sameWork(d, theirs, SEEN_KEYS)) guest.send({
+      type: 'submission',
+      data: {
+        ...forTeacher(now.current.list, d, clientId),
+        clientId
+      }
     });
     if (back && active) {
       setPanel('marks');
@@ -6736,7 +6795,7 @@ const StudentApp = ({
     },
     onMessage: m => {
       if (mail.receive(m) || lib.receive(m)) return;
-      if (m.type === 'return') takeReturn(m.data, m.late === true);else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');else if (m.type === 'room') {
+      if (m.type === 'return') takeReturn(m.data);else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');else if (m.type === 'room') {
         setKlass(normalizeClassInfo(m));
         if (m.hi) {
           if (waiting.current) waiting.current.again();else sendLive();
@@ -6832,6 +6891,7 @@ const StudentApp = ({
         status: 'submitted',
         clientId,
         elsewhere: undefined,
+        handed: handNo(d),
         paper: d.paper,
         updatedAt: d.updatedAt,
         updatedTimestamp: d.updatedTimestamp
@@ -7290,7 +7350,7 @@ const StudentApp = ({
       className: "space-y-2"
     }, draft.elsewhere && React.createElement(Elsewhere, {
       d: draft,
-      onOpen: sending ? null : () => {
+      onOpen: sending || draft.status === 'submitted' ? null : () => {
         commit();
         setOpen('history');
       }
@@ -9197,11 +9257,11 @@ const TeacherApp = ({
     let list = now.current.db;
     const came = [];
     let over = null;
-    for (const [x, since] of drafts) {
+    for (const x of drafts) {
       const d = claim(list, x),
         mine = list.find(y => y.id === d.id);
       if (!mine && d.status === 'draft' && !hasWriting(d) && !d.name) continue;
-      const next = fromStudent(mine, d, since);
+      const next = fromStudent(mine, d);
       if (next === mine) continue;
       if (tooMuch(list, next)) {
         over = next;
@@ -9223,16 +9283,14 @@ const TeacherApp = ({
     const list = inbox.current;
     inbox.current = [];
     if (list.length) takeIn(list, true);
-    for (const [d] of list) wantPics(d.clientId, d);
+    for (const d of list) wantPics(d.clientId, d);
   };
   const tellTo = (key, d, force) => {
     const old = host.versionOf(key) < 2,
-      x = forStudent(d, shelfNow.current.rule.names),
-      late = (host.guests.get(key) || {}).since > (d.returnedAt || 0);
+      x = forStudent(d, shelfNow.current.rule.names);
     if (!force && old && d.status !== 'submitted') return false;
     if (!host.send(key, {
       type: 'return',
-      late,
       data: old ? {
         ...x,
         updatedTimestamp: Math.max(d.updatedTimestamp || 0, d.teacherAt || 0)
@@ -9286,12 +9344,12 @@ const TeacherApp = ({
           clientId: g.key
         };
         if (d.status !== 'submitted') {
-          inbox.current.push([d, g.since]);
+          inbox.current.push(d);
           if (!inTimer.current) inTimer.current = setTimeout(drain, 250);
           return;
         }
         drain();
-        if (!takeIn([[d, g.since]])) {
+        if (!takeIn([d])) {
           host.send(g.key, {
             type: 'full',
             id: d.id

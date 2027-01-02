@@ -67,8 +67,8 @@ export const admitWork = (raw, now = Date.now()) => {
     for (const k of ['teacherAt', 'returnedAt']) if (d[k] > now) d[k] = now;
     return raw && raw.elsewhere ? { ...d, elsewhere: str(raw.elsewhere, 20) } : d;
 };
-/** 先生の端末で：児童から届いた作品 theirs を、手もとの作品 mine に合わせる。since … その児童の端末が、いつからつながっているか（peer.js）。ファイルなら 0 */
-export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, elsewhere, ...theirs }, since = 0) => {
+/** 先生の端末で：児童から届いた作品 theirs を、手もとの作品 mine に合わせる */
+export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, elsewhere, ...theirs }) => {
     // 本だなに出すものと感想は、先生の端末だけが決める。児童の端末から来たものでは、けっして変えない
     if (!mine) return theirs;
     // 前に使った端末に残っていた写しや、ファイルを開いただけの写しが、つないだだけで、ほかの端末で書いた新しい文や、提出したものを、置きかえないように。
@@ -77,12 +77,13 @@ export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, elsewh
     if (other) {
         if (written(theirs) < written(mine)) return mine;
         // 文が同じなら、どちらかは、ファイルを開いただけ。書いた端末の番号は、かえない（つぎの返却が、そちらへ行ってしまう）。手もとのものが、ファイルを開いたほうから先に届いていたときだけ、もとの端末のものにする
-        if (written(theirs) === written(mine) ? mine.fileFrom !== theirs.clientId : mine.status === 'submitted' || mine.status === 'completed') return mine;
+        if (written(theirs) === written(mine) ? mine.fileFrom !== theirs.clientId : mine.status === 'submitted') return mine;
     }
     const back = mine.returnedAt || 0, seen = theirs.returnedAt || 0;
-    // 「完了」にした作品は、同じ端末からでも、まだ出していない文では置きかえない（つながっていないあいだに、提出を取り消して書いたつづきなど。見ていない文が、「完了」になってしまう）。
-    // 受けとるのは、つながっているあいだに「完了」にして、その返却と入れちがいに届いた文だけ（そのとき打っていた、さいごの数文字。児童の端末でも、そのまま「完了」になる。acceptReturn）
-    if (mine.status === 'completed' && theirs.status !== 'submitted' && written(theirs) !== written(mine) && (doneApart({ elsewhere }) || seen === back || (seen < back && since > back))) return mine;
+    // 「完了」にした作品は、同じ端末からでも、まだ出していない文では置きかえない（提出を取り消して書いたつづきなど。見ていない文が、「完了」になってしまう）。
+    // 受けとるのは、先生が見た文に、数文字を打ちたしたばかりのものだけ（返却と入れちがいになった。児童の端末でも、そのまま「完了」になる。acceptReturn）
+    const shut = mine.status === 'completed' && theirs.status !== 'submitted', known = seen <= back;
+    if (shut && written(theirs) !== written(mine) && (doneApart({ elsewhere }) || (known && !justTyped(mine, theirs)))) return mine;
     // 赤ペン・ひとこと・スタンプは、先生の端末のものを使う（先生が消したものが、児童の端末の古い写しでもどらないように）。先生が端末を替えたときだけは、児童の写しのほうが新しい
     const word = (theirs.teacherAt || 0) > (mine.teacherAt || 0) ? theirs : mine;
     let correction = theirs.correction;
@@ -91,12 +92,12 @@ export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, elsewh
         correction = JSON.stringify({ baseText: a.baseText, items: withDone(a.items, b.items) });
     }
     // 児童がまだ見ていない返却があるうちは、提出のほかでは、状態を動かさない（児童の端末が submitted を送るのは、「提出する」をおしたときだけ）。書いた端末の番号だけが、もとにもどるときも
-    const still = (back > seen && theirs.status !== 'submitted') || (other && mine.status === 'submitted');
+    const still = (shut && known) || (back > seen && theirs.status !== 'submitted') || (other && mine.status === 'submitted');
     return {
         ...mine, ...theirs, ...ownOf(theirs), correction,
         note: word.note, stamp: word.stamp,
         teacherAt: later(mine.teacherAt, theirs.teacherAt), returnedAt: later(mine.returnedAt, theirs.returnedAt),
-        returnedText: mine.returnedText !== undefined ? mine.returnedText : theirs.returnedText, gotAt: mine.gotAt,
+        returnedText: (word === mine && mine.correction ? mine : theirs).returnedText, gotAt: mine.gotAt,       // 赤ペン（correction）と組にする。べつべつにすると、もっと前の文とくらべてしまう
         status: still ? mine.status : theirs.status,
     };
 };
@@ -107,21 +108,39 @@ export const joinCopies = (x, y, shelves = laterShelf) => {
     const [a, b] = written(y) > written(x) ? [y, x] : [x, y], pen = penTime(b) > penTime(a), shelf = shelves(a, b);
     return pen || shelf ? { ...(pen ? { ...fromTeacher(a, b), gotAt: b.gotAt } : a), ...(shelf || shelfPart(a)) } : a;
 };
-/** 先生の端末での、合わせ方（控えを読みこむとき・2 つのタブ）。返したのが前の文で、そのあとに出し直されていたら、新しい文はまだ見ていないので、「提出」のままにする */
-export const joinDesk = (x, y) => {
-    const d = joinCopies(x, y, bothShelves), [a, b] = written(y) > written(x) ? [y, x] : [x, y];
-    return a.status === 'submitted' && RETURNED_STATUSES.includes(d.status) && !sameWork(a, b, SEEN_KEYS) ? { ...d, status: 'submitted' } : d;
+/** 先生の端末での、合わせ方（控えやファイルを読みこむとき・2 つのタブ）。返したのが前の文で、そのあとに新しい文が届いていたら、その文はまだ見ていないので、
+ *  出し直したものなら「提出」のまま、書いている途中のものなら、「完了」にはしない */
+export const joinDesk = (x, y, shelves = bothShelves) => {
+    const d = joinCopies(x, y, shelves), [a, b] = written(y) > written(x) ? [y, x] : [x, y];
+    return d.status !== a.status && (a.status === 'submitted' || (d.status === 'completed' && !justTyped(b, a))) && !sameWork(a, b, SEEN_KEYS) ? { ...d, status: a.status } : d;
 };
 /** 児童が書いたもの */
 export const OWN_KEYS = ['title', 'class', 'name', 'content', 'memo', 'pics', 'book'];
 /** くらべるための文字。中の項目の順は、気にしない（端末やタブによって、ならびがちがう） */
 const signOf = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => (p < q ? -1 : 1))) : x));
+/** 文字を、同じかどうかだけが分かる数にする */
+const numOf = (text) => { let n = 0; for (const c of text) n = (Math.imul(n, 31) + c.codePointAt(0)) | 0; return n; };
 /** 中身が同じか（書いた時刻だけがちがうものは、同じ） */
 export const sameWork = (a, b, keys = [...OWN_KEYS, 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt']) => keys.every(k => a[k] === b[k] || signOf(a[k]) === signOf(b[k]));
 
+/** 文字 p と q の、ちがうところの長さ（はじめと終わりの、同じところをのぞく） */
+const gapOf = (p, q) => {
+    const n = Math.min(p.length, q.length); let i = 0, j = 0;
+    while (i < n && p[i] === q[i]) i++;
+    while (j < n - i && p[p.length - 1 - j] === q[q.length - 1 - j]) j++;
+    return Math.max(p.length, q.length) - i - j;
+};
+const SOON = 10000, FEW = 60;
+/** next は、先生が「完了」にした作品 done を書いた端末で、そのすぐあとに、数文字だけ打ちたした（消した）ものか。児童が打っている最中に「完了」にすると、こうなる。この数文字だけは、先生が見ていなくても、「完了」でよい。
+ *  ⚠️ つながっているあいだに返したものか、では見分けられない。べつの作品を開いたままつないだときや、家で書いたファイルを開いたときは、つながっていても、先生に届いていない文がある */
+const justTyped = (done, next) => {
+    const t = written(next) - written(done);
+    return !!done.clientId && done.clientId === next.clientId && t >= 0 && t < SOON && sameWork(done, next, ['pics', 'book']) && gapOf(done.title, next.title) + gapOf(lastSeenText(done) || done.content, next.content) <= FEW;
+};
+
 /** 先生の端末で：児童が書き出したファイル d を読みこむ。手もとのほうが新しければ、文はそのまま（前のファイルを開いて、新しい提出を消さないように） */
 export const fromFile = (mine, { elsewhere, ...d }) => {
-    if (mine && !(written(d) > written(mine) || (written(d) === written(mine) && mine.status === 'draft'))) return joinCopies(mine, d, () => null);
+    if (mine && !(written(d) > written(mine) || (written(d) === written(mine) && mine.status === 'draft'))) return joinDesk(mine, d, () => null);
     // 書きかけのまま書き出していても、先生に渡したのなら、提出として受けとる（返した作品は、そのあとで書き直していれば。先生が見たのが、べつの作品だったものも）
     const wrote = d.status === 'draft' || (d.status === 'rework' && (written(d) > (d.returnedAt || 0) || elsewhere));
     // 「完了」にした作品に、先生がまだ見ていない文が来たときも（児童の端末では、もう「完了」になっていても）
@@ -160,7 +179,7 @@ export const forStudent = (raw, names = true) => { const { sourceId, ...d } = wi
    友だちの端末で開いただけのものが、先に届いていると、その端末が書いた端末になっているため（ほかに何も書いていない端末は、見分けられない。ours）。
    届けるのは赤ペンと返却だけで、児童の端末にある文は、けっして書きかえない */
 /** 名前を、同じかどうかだけが分かる数にする。児童の端末にある名前（1 台を何人かで使っていることもある）を、そのまま送らなくてすむように */
-const nameNo = (d) => { let n = 0; for (const c of `${d.sourceId || d.id}\n${bare(d.name)}`) n = (Math.imul(n, 31) + c.codePointAt(0)) | 0; return n; };
+const nameNo = (d) => numOf(`${d.sourceId || d.id}\n${bare(d.name)}`);
 /** 児童の端末 me にある作品 d が、この端末を使っている子のものかを見分ける。
  *  この端末で書いたほかの作品に、べつの名前のものが 1 つでもあれば、友だちの作品を開いただけとみる（1 台を何人かで使っている端末も）。
  *  ⚠️ 同じ名前のものが「1 つでもある」だけでは足りない。友だちの作品を見ながら「新しく書く」と、友だちの名前のままの作品が、この端末で書いたものになる。
@@ -214,23 +233,39 @@ export const owing = (list, guests, away) => list.filter(d => d.shelfAt || RETUR
 export const isMyWork = (list, mine, theirs, me) => !theirs.clientId || theirs.clientId === me || (!!mine && bare(mine.name) === bare(theirs.name) && ours(list, me)(mine));
 /** 先生に見てもらうもの。べつの端末とここがちがえば、この端末のぶんは、まだ見てもらっていない */
 export const SEEN_KEYS = ['title', 'content', 'pics', 'book'];
+/** この作品の、先生に見てもらうところを、数にしたもの。児童の端末で、提出したとき・返ってきたとき・ファイルを開いたときに、handed にしまう */
+export const handNo = (d) => numOf(signOf(SEEN_KEYS.map(k => d[k])));
+/** 児童の端末で：この作品は、いまのまま、先生に出したことがあるか（先生が見て、返したものも）。handed の無いものは、前の版で返ってきたもの（返ってから書きかえていなければ、そのまま） */
+const handedIn = (d) => d.status === 'submitted' || (d.handed !== undefined ? d.handed === handNo(d) : d.returnedAt > written(d) && lastSeenText(d) === d.content);
+/** handed にしまう数。いまのまま出したことがあるなら、いまの数。無ければ、前に出したときの数（まだ出していなければ 0） */
+export const handMark = (d) => (handedIn(d) ? handNo(d) : d.handed || 0);
+/** 児童の端末 me で：手もとの mine は、「完了」になった done より前の文で、もう出したことがあるもの（か、ファイルを開いただけで、ここでは書いていないもの）か。
+ *  なら、いっしょに「完了」でとじてよい（書けるようにすると、前の文をもう一度出して、完了したものを置きかえてしまう）。そうでないものは、まだ見てもらっていない、この子の文 */
+const behind = (mine, done, me) => written(done) > written(mine) && (handedIn(mine) || (!!mine.clientId && mine.clientId !== me));
 /** 児童の端末 me で：先生から届いた作品 theirs を受けとる。先生が見たのが、この端末にあるものとちがったら、elsewhere に入れて返す。
- *    'before' … 先生が「完了」にしたのは、この端末で前に出した作品（つながっていないあいだに、提出を取り消して、つづきを書いていた）　ほか … べつの端末でつくった作品の、そのときの状態
- *  late … つながっていないあいだに返したもの。つながっているあいだの「完了」なら、いま打っていた数文字がちがうだけなので、そのまま「完了」にする。
- *  ⚠️ ちがう作品への「完了」では、この端末のぶんは、まだ見てもらっていないので、書けるままにする（出していないつづきが、出せなくなってしまう）。
- *     この端末のぶんも出してあって、そのあとで、べつの端末のつづきを出したのなら、「完了」でよい（書けるようにすると、前の文をもう一度出して、完了したものを置きかえてしまう） */
-export const acceptReturn = (mine, theirs, me, late) => {
+ *    'before' … 先生が「完了」にしたのは、この端末で前に出した作品（提出を取り消して、つづきを書いていた）　ほか … べつの端末でつくった作品の、そのときの状態
+ *    いま打っていた数文字がちがうだけなら（justTyped）、そのまま「完了」にする。
+ *  ⚠️ ちがう作品への「完了」では、この端末のぶんは、まだ見てもらっていないので、書けるままにする（出していないつづきが、出せなくなってしまう）。「完了」でとじてよいのは、behind のときだけ。
+ *     出してあるものでも、「再提出」にする（先生の端末に、それが無い。べつの端末を使っているか、前の控えにもどした。もう一度出せるように） */
+export const acceptReturn = (mine, theirs, me) => {
     const d = fromTeacher(mine, theirs), apart = !!mine && !sameWork(theirs, mine, SEEN_KEYS);
-    const before = apart && theirs.status === 'completed' && (mine.elsewhere === 'before' || (late && isFresh(mine, theirs)));
+    const before = apart && theirs.status === 'completed' && (doneApart(mine) || (isFresh(mine, theirs) && (mine.status === 'submitted' || !justTyped(theirs, mine))));
     d.elsewhere = apart && theirs.clientId && theirs.clientId !== me ? theirs.status : before ? 'before' : undefined;
-    if (d.elsewhere && d.status === 'completed' && mine.status !== 'completed' && !(mine.status === 'submitted' && written(theirs) > written(mine))) d.status = 'rework';
+    if (apart || theirs.status !== 'draft') d.handed = apart ? handMark(mine) : handNo(d);
+    if (d.elsewhere && d.status === 'completed' && mine.status !== 'completed' && !behind(mine, theirs, me)) d.status = 'rework';
     return d;
 };
 /** 先生が「完了」にしたのが、この端末にあるものとは、ちがう作品か */
 export const doneApart = (d) => d.elsewhere === 'completed' || d.elsewhere === 'before';
-/** 児童の端末 me で：開いたファイルの作品 d を、手もとの作品 mine に合わせる。文は、あとで書いたほう。手もとの文のほうが新しくて、先生が返したファイルなら、返却だけを受けとる */
+/** 先生が見たほうと、同じ作品になったときの状態。そちらが「完了」なら「完了」、こちらだけが「完了」なら、そちらの状態（まだ見ていないものや「再提出」を、「完了」と見せない） */
+export const metStatus = (d) => (doneApart(d) ? 'completed' : d.status === 'completed' ? d.elsewhere : d.status);
+/** 児童の端末 me で：開いたファイルの作品 d を、手もとの作品 mine に合わせる。文は、あとで書いたほう。手もとの文のほうが新しくて、先生が返したファイルなら、返却だけを受けとる。
+ *  それが前の文への返却で、手もとのものは、そのあとで出してあるなら、「提出」のまま（先生の端末での joinDesk と同じ） */
 export const openCopy = (mine, d, me) => {
-    if (written(d) <= written(mine) && penTime(d) > penTime(mine)) return { ...acceptReturn(mine, d, me, true), gotAt: d.gotAt, ...(laterShelf(mine, d) || shelfPart(mine)) };
+    if (written(d) <= written(mine) && penTime(d) > penTime(mine)) {
+        const x = acceptReturn(mine, d, me), sent = mine.status === 'submitted' && !sameWork(d, mine, SEEN_KEYS);
+        return { ...x, status: sent ? 'submitted' : x.status, gotAt: d.gotAt, ...(laterShelf(mine, d) || shelfPart(mine)) };
+    }
     const one = joinCopies(mine, d);
     // 「完了」になったのは、手もとにあった前の文。べつの端末で書いた新しいつづきは、まだ見てもらっていない
     return one.status === 'completed' && mine.status === 'completed' && d.status !== 'completed' && written(d) > written(mine) && !sameWork(d, mine, SEEN_KEYS) ? { ...one, status: 'rework', elsewhere: mine.elsewhere || 'before' } : one;
@@ -238,11 +273,13 @@ export const openCopy = (mine, d, me) => {
 
 /** 児童が書いたものだけを写した、べつの作品 */
 export const twinOf = (d) => normalizeDraft({ id: uuid(), ...Object.fromEntries(OWN_KEYS.map(k => [k, d[k]])) });
-/** 児童の端末で：作品 old が next に変わると消える絵があるか → あれば、ごみ箱に入れておくもの（文は「前の文にもどす」に残るが、絵は残らない）。
+/** 児童の端末 me で：作品 old が next に変わると、開けなくなるもの → べつの作品として残しておくもの（無ければ null）。
+ *    ・next は「完了」なのに、old は、まだ見てもらっていない文（behind でない） → ふつうの作品として（「完了」した作品では「前の文にもどす」を開けないので、つづきが書けなくなってしまう）
+ *    ・消える絵がある → ごみ箱に（文は「前の文にもどす」に残るが、絵は残らない）
  *  ⚠️ 書いた端末の番号は、消さないこと。友だちの作品だったとき、この端末で書いたものに見えて、その友だちへの返却が来てしまう（ours） */
-export const keepPics = (old, next) => {
-    const have = new Set(picIdsOf(next));
-    return picIdsOf(old).every(id => have.has(id)) ? null : { ...twinOf(old), clientId: old.clientId, fileFrom: old.fileFrom, updatedTimestamp: old.updatedTimestamp, deletedAt: Date.now() };
+export const keepOld = (old, next, me) => {
+    const have = new Set(picIdsOf(next)), stay = next.status === 'completed' && old.status !== 'completed' && hasWriting(old) && !sameWork(old, next, SEEN_KEYS) && !behind(old, next, me);
+    return stay || !picIdsOf(old).every(id => have.has(id)) ? { ...twinOf(old), clientId: old.clientId, fileFrom: old.fileFrom, updatedTimestamp: old.updatedTimestamp, deletedAt: stay ? old.deletedAt : Date.now() } : null;
 };
 
 /** 前に返したときの本文（くらべて見るときの、もとの文）。まだ返していなければ空 */
