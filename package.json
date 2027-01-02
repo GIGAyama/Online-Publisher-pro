@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "check": "node tools/build-app-links.mjs --check && npm run build && npm run verify && node tools/build-sw.mjs --check && node scripts/check-project.mjs && npm test",
+    "check": "node tools/build-app-links.mjs --check && npm run build && npm run verify && node tools/build-sw.mjs --check && node scripts/check-project.mjs && npm test && npm run check:next",
     "test": "node scripts/test-multitenancy.mjs && node scripts/test-corrections.mjs",
     "gas:install": "npm install --no-save --no-package-lock --no-audit --no-fund @google/clasp@3.3.0",
     "gas:login": "node scripts/gas-deploy.mjs login",
@@ -19,7 +19,9 @@
     "build": "node tools/vendor/build-vendor.mjs && node tools/build.mjs",
     "build:fonts": "node tools/fonts/build-fonts.mjs",
     "verify": "node tools/vendor/verify-generated.mjs && node tools/check-generated.mjs",
-    "build:app-links": "node tools/build-app-links.mjs"
+    "build:app-links": "node tools/build-app-links.mjs",
+    "build:next": "node next/tools/build.mjs && cd next && node ../tools/build-sw.mjs",
+    "check:next": "node next/tools/check-generated.mjs && cd next && node ../tools/build-sw.mjs --check && node scripts/check-project.mjs && node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=18"
@@ -32,6 +34,8 @@
     "tailwindcss": "3.4.17",
     "bootstrap-icons": "1.11.1",
     "diff-match-patch": "1.0.5",
-    "qrcodejs2": "0.0.2"
+    "qrcodejs2": "0.0.2",
+    "lean-qr": "2.7.4",
+    "peerjs": "1.5.2"
   }
 }

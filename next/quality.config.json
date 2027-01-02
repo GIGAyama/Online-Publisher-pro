@@ -1,0 +1,29 @@
+{
+  "$comment": "GAS なし版（next/）の品質ゲートの設定。next/scripts/check-project.mjs が読む。",
+  "appName": "オンライン出版社 Pro（GAS なし版）",
+  "servedAt": "/next/",
+  "entry": "index.html",
+  "manifest": "manifest.webmanifest",
+  "serviceWorker": "sw.js",
+  "offlinePage": "offline.html",
+  "iconDir": "icons",
+  "limits": {
+    "maxFileLines": 6500,
+    "maxFileBytes": 409600,
+    "maxImageBytes": 153600,
+    "maxIcon512Bytes": 61440,
+    "maxFaviconBytes": 30720
+  },
+  "securityExceptions": [],
+  "//measure": "実ブラウザで測る道具（giga-measure）の、タップ領域の下限。新しく作るアプリなので、ルールの既定どおり 48",
+  "measure": { "tapMinPx": 48 },
+  "//connectHosts": "画面がつないでよい、よその場所。0.peerjs.com は、先生と児童の端末を引き合わせるところ（PeerJS）。増やすときは、学校のフィルタリングの一覧（ポータルの /filtering/）と privacy.html も直す",
+  "connectHosts": [
+    "0.peerjs.com"
+  ],
+  "//entrySources": "entry と一緒に読む原本。画面に出るものは index.html だけに書いてあるわけではない（画面と動きは src/、CSS は tools/extra.css）。「src/」のように / で終えると、その中のファイルをぜんぶ読む",
+  "entrySources": [
+    "src/",
+    "tools/extra.css"
+  ]
+}
