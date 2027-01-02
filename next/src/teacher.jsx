@@ -307,7 +307,7 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         onMessage: (m, g) => {
             if (mailOf(g.key).receive(m)) return;
             if (m.type === 'submission' && m.data && str(m.data.id)) {
-                const d = { ...admitWork(m.data), clientId: g.key };
+                const d = admitLive(m.data, g.key);
                 if (d.status !== 'submitted') { inbox.current.push(d); if (!inTimer.current) inTimer.current = setTimeout(drain, 250); return; }
                 drain();
                 // しまい終わってから「受けとった」と返す。しまえていないのに返すと、児童の画面では提出ずみなのに、このタブを閉じたら消えてしまう

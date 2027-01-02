@@ -705,6 +705,16 @@ const admitWork = (raw, now = Date.now()) => {
     elsewhere: str(raw.elsewhere, 20)
   } : d;
 };
+const admitLive = (raw, key) => {
+  const d = admitWork(raw);
+  return {
+    ...d,
+    clientId: key,
+    ...(d.clientId && d.clientId !== key && {
+      opened: true
+    })
+  };
+};
 const fromStudent = (mine, {
   pub,
   pubAt,
@@ -712,13 +722,14 @@ const fromStudent = (mine, {
   dropped,
   shelfAt,
   elsewhere,
+  opened,
   ...theirs
 }) => {
   if (!mine) return theirs;
   const other = mine.clientId && theirs.clientId && mine.clientId !== theirs.clientId && theirs.status !== 'submitted';
   if (other) {
     if (written(theirs) < written(mine)) return mine;
-    if (written(theirs) === written(mine) ? mine.fileFrom !== theirs.clientId : mine.status === 'submitted') return mine;
+    if (written(theirs) === written(mine) ? opened || mine.fileFrom !== theirs.clientId : mine.status === 'submitted') return mine;
   }
   const back = mine.returnedAt || 0,
     seen = theirs.returnedAt || 0;
@@ -904,10 +915,34 @@ const acceptReturn = (mine, theirs, me) => {
 };
 const doneApart = d => d.elsewhere === 'completed' || d.elsewhere === 'before';
 const metStatus = d => doneApart(d) ? 'completed' : d.status === 'completed' ? d.elsewhere : d.status;
-const openCopy = (mine, d, me) => {
+const admitFile = raw => {
+  const w = withReturnTime(admitDraft(raw)),
+    d = {
+      ...w,
+      status: w.status !== 'submitted' ? w.status : w.returnedAt ? 'rework' : 'draft',
+      handed: handMark(w)
+    };
+  if (!raw.elsewhere) return [d, d];
+  if (!raw.seen || typeof raw.seen !== 'object') return [d, null];
+  const part = x => Object.fromEntries([...SEEN_KEYS, 'clientId', 'updatedTimestamp'].map(k => [k, x[k]])),
+    elsewhere = str(raw.elsewhere, 20);
+  return [{
+    ...d,
+    elsewhere
+  }, {
+    ...d,
+    ...part(admitDraft({
+      ...raw,
+      ...part(raw.seen)
+    })),
+    status: doneApart(raw) ? 'completed' : elsewhere
+  }];
+};
+const openCopy = (mine, d, me, seen = d) => {
   if (written(d) <= written(mine) && penTime(d) > penTime(mine)) {
-    const x = acceptReturn(mine, d, me),
-      sent = mine.status === 'submitted' && !sameWork(d, mine, SEEN_KEYS);
+    if (!seen) return mine;
+    const x = acceptReturn(mine, seen, me),
+      sent = mine.status === 'submitted' && written(seen) <= written(mine) && !sameWork(seen, mine, SEEN_KEYS);
     return {
       ...x,
       status: sent ? 'submitted' : x.status,
@@ -916,11 +951,16 @@ const openCopy = (mine, d, me) => {
     };
   }
   const one = joinCopies(mine, d);
-  return one.status === 'completed' && mine.status === 'completed' && d.status !== 'completed' && written(d) > written(mine) && !sameWork(d, mine, SEEN_KEYS) ? {
+  return one.status === 'completed' && mine.status === 'completed' && d.status !== 'completed' && written(d) > written(mine) && (doneApart(mine) || !sameWork(d, mine, SEEN_KEYS)) ? {
     ...one,
     status: 'rework',
     elsewhere: mine.elsewhere || 'before'
   } : one;
+};
+const seenBy = (mine, x, d, seen) => {
+  if (!x.elsewhere) return null;
+  const lead = mine ? penTime(d) - penTime(mine) || written(d) - written(mine) : 1;
+  return lead > 0 ? seen : mine.elsewhere ? null : mine;
 };
 const twinOf = d => normalizeDraft({
   id: uuid(),
@@ -4151,11 +4191,12 @@ const savePack = async (name, head, {
   books = []
 }) => {
   const pics = picIdsOf(...drafts, ...books),
-    lost = (await PICS.missing(pics)).length;
+    lost = (await PICS.missing(pics)).length,
+    more = picIdsOf(...drafts.map(d => d.seen || {}));
   downloadParts(name, await makePack(head, {
     drafts,
     books,
-    pics
+    pics: [...new Set([...pics, ...more])]
   }, id => PICS.get(id)));
   return lost;
 };
@@ -6004,9 +6045,10 @@ const wholeOf = d => ({
   pics: d.pics || NONE,
   book: d.book || null
 });
+const seenItem = (d, all = load(HISTORY_KEY, [])) => d.elsewhere ? all.find(x => x.id === d.id && x.elsewhere) : undefined;
 const oldOnes = (d, locked) => {
   const all = load(HISTORY_KEY, []).filter(x => x.id === d.id),
-    top = d.elsewhere && all.find(x => x.elsewhere);
+    top = seenItem(d, all);
   return all.map(x => x === top ? {
     ...x,
     seen: true,
@@ -6017,7 +6059,7 @@ const oldOnes = (d, locked) => {
   }, d, SEEN_KEYS));
 };
 const meet = d => {
-  const x = d.elsewhere && load(HISTORY_KEY, []).find(y => y.id === d.id && y.elsewhere);
+  const x = seenItem(d);
   return x && sameWork({
     ...d,
     ...partOf(x)
@@ -6283,7 +6325,9 @@ const StudentApp = ({
   };
   const rememberSeen = (d, elsewhere) => remember(d.content, d.id, {
     elsewhere,
-    ...wholeOf(d)
+    ...wholeOf(d),
+    by: d.clientId,
+    written: d.updatedTimestamp
   });
   const commit = () => {
     clearTimeout(timer.current);
@@ -6313,7 +6357,7 @@ const StudentApp = ({
       type: 'submission',
       data: {
         ...forTeacher(now.current.list, d, clientId),
-        clientId,
+        clientId: d.clientId || clientId,
         paper: paperOf(paper),
         updatedTimestamp: d.updatedTimestamp || Date.now()
       }
@@ -6582,10 +6626,21 @@ const StudentApp = ({
   };
   const exportWork = async d => {
     if (picsComing()) return;
+    const s = seenItem(d),
+      data = {
+        ...forTeacher(now.current.list, d, clientId),
+        ...(s && {
+          seen: {
+            ...partOf(s),
+            clientId: s.by,
+            updatedTimestamp: s.written
+          }
+        })
+      };
     const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, {
       kind: 'work'
     }, {
-      drafts: [forTeacher(now.current.list, d, clientId)]
+      drafts: [data]
     });
     toast(lost ? `ファイルに しました。でも、さし{絵|え}が ${lost}まい 見つからず、{入|い}っていません。` : 'ファイルに しました。ダウンロードの フォルダーに あります。', lost ? 'error' : 'success');
   };
@@ -6602,7 +6657,7 @@ const StudentApp = ({
       tell('{学級文庫|がっきゅうぶんこ}を {入|い}れました。ネットが なくても {読|よ}めます。');
     } else if (how.includes('full')) toast('この{端末|たんまつ}が いっぱいで、{学級文庫|がっきゅうぶんこ}を しまえませんでした', 'error');
     if (how.some(x => x !== 'none') && packs.length === shelfs.length) return;
-    const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(admitDraft(d)));
+    const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(admitFile);
     if (!works.length) {
       toast('この ファイルは {開|ひら}けませんでした', 'error');
       return;
@@ -6614,14 +6669,9 @@ const StudentApp = ({
       undo = [],
       spare = [];
     let list = now.current.list;
-    for (const w of works) {
-      const d = {
-          ...w,
-          status: w.status !== 'submitted' ? w.status : w.returnedAt ? 'rework' : 'draft',
-          handed: handMark(w)
-        },
-        mine = list.find(x => x.id === d.id);
-      let x = mine ? openCopy(mine, d, clientId) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? {
+    for (const [d, seen] of works) {
+      const mine = list.find(x => x.id === d.id);
+      let x = mine ? openCopy(mine, d, clientId, seen) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? {
         ...d,
         id: uuid(),
         class: d.class || from.class,
@@ -6632,8 +6682,8 @@ const StudentApp = ({
         if (!sameWork(x, mine, SEEN_KEYS)) remember(mine.content, mine.id, wholeOf(mine));
         undo.push(mine);
       }
-      const back = mine && x.elsewhere && penTime(d) > penTime(mine);
-      if (back || mine && x.elsewhere && !mine.elsewhere) rememberSeen(back ? d : mine, x.elsewhere);
+      const shown = seenBy(mine, x, d, seen);
+      if (shown) rememberSeen(shown, x.elsewhere);
       x = meet(x);
       const old = mine && keepOld(mine, x, clientId);
       if (old) {
@@ -6643,7 +6693,7 @@ const StudentApp = ({
       const next = {
         ...x,
         deletedAt: undefined,
-        fileFrom: w.clientId && w.clientId !== clientId ? w.clientId : x.fileFrom
+        fileFrom: d.clientId && d.clientId !== clientId ? d.clientId : x.fileFrom
       };
       list = upsert(list, next);
       done.push(next);
@@ -9339,10 +9389,7 @@ const TeacherApp = ({
     onMessage: (m, g) => {
       if (mailOf(g.key).receive(m)) return;
       if (m.type === 'submission' && m.data && str(m.data.id)) {
-        const d = {
-          ...admitWork(m.data),
-          clientId: g.key
-        };
+        const d = admitLive(m.data, g.key);
         if (d.status !== 'submitted') {
           inbox.current.push(d);
           if (!inTimer.current) inTimer.current = setTimeout(drain, 250);

@@ -265,14 +265,16 @@ const WorksModal = ({ isOpen, onClose, list, currentId, isNew, onOpen, onRead, o
 /** 前の文の控え x をえらんだときに、変わるところ（題名・さし絵・本の見た目も控えてあれば、それも）。wholeOf … それを、作品から控える形 */
 const partOf = (x) => ({ content: x.text, ...(x.pics && { title: x.title, pics: x.pics.length ? x.pics : undefined, book: x.book || undefined }) });
 const wholeOf = (d) => ({ title: d.title, pics: d.pics || NONE, book: d.book || null });
+/** 先生がいちばんあとに見た、ちがう作品の控え（by・written … その作品を書いた端末と時刻） */
+const seenItem = (d, all = load(HISTORY_KEY, [])) => (d.elsewhere ? all.find(x => x.id === d.id && x.elsewhere) : undefined);
 /** 作品 d の、前の文の控え → えらべるもの。seen … 先生がいちばんあとに見た、ちがう作品（提出ずみ・完了のときは、これだけ） */
 const oldOnes = (d, locked) => {
-    const all = load(HISTORY_KEY, []).filter(x => x.id === d.id), top = d.elsewhere && all.find(x => x.elsewhere);
+    const all = load(HISTORY_KEY, []).filter(x => x.id === d.id), top = seenItem(d, all);
     return all.map(x => (x === top ? { ...x, seen: true, done: doneApart(d) } : x)).filter(x => (x.seen || !locked) && !sameWork({ ...d, ...partOf(x) }, d, SEEN_KEYS));
 };
 /** 作品 d が、先生がいちばんあとに見た作品と同じになったら、知らせ（elsewhere）をとる。状態も、そちらに合わせる（「完了」したものを、もう一度出して置きかえないように） */
 const meet = (d) => {
-    const x = d.elsewhere && load(HISTORY_KEY, []).find(y => y.id === d.id && y.elsewhere);
+    const x = seenItem(d);
     return x && sameWork({ ...d, ...partOf(x) }, d, SEEN_KEYS) ? { ...d, elsewhere: undefined, status: metStatus(d) } : d;
 };
 /** 前の文にもどす。まとめて消したとき・3 分ごと・提出するときに、控えがとってある。locked … 先生が見た作品を、見るだけ（えらぶことはできる） */
@@ -387,7 +389,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     useOtherTabs(STUDENT_DB_KEY, () => { const list = shelf.pull(now.current.list); if (list) { adopt(list); if (shelf.owed) store(); } });
     const remember = (text, id = now.current.draft.id, more) => { save(HISTORY_KEY, addHistory(load(HISTORY_KEY, []), { id, at: Date.now(), text, ...more })); };
     /** 先生が見た作品 d を、えらべるように控える（elsewhere … acceptReturn を見る）。文だけにすると、えらんで出し直したときに、絵がぬけてしまう */
-    const rememberSeen = (d, elsewhere) => remember(d.content, d.id, { elsewhere, ...wholeOf(d) });
+    const rememberSeen = (d, elsewhere) => remember(d.content, d.id, { elsewhere, ...wholeOf(d), by: d.clientId, written: d.updatedTimestamp });
     /** いまの作品を、一覧に入れて、先生へも送る */
     const commit = () => {
         clearTimeout(timer.current); dirtyAt.current = 0;
@@ -401,11 +403,12 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     };
     /** 書いているとちゅうのものを、先生の画面にも出す。
      *  前の版の先生の端末には送らない（届いたもので、入れたばかりの赤ペンごと、まるごと置きかえてしまうため）。
-     *  提出したもの・完了したものも送らない（先生が一覧から消したものが、つなぐたびにもどってしまうため）。友だちの作品を開いただけのものも、送らない（justLooking） */
+     *  提出したもの・完了したものも送らない（先生が一覧から消したものが、つなぐたびにもどってしまうため）。友だちの作品を開いただけのものも、送らない（justLooking）。
+     *  書いた端末の番号は、そのまま送る（ファイルを開いただけなら、先生の端末でそうと分かるように。sync.js の admitLive） */
     const sendLive = () => {
         const d = now.current.draft;
         if (guest.v < 2 || busy.current || isLocked(d) || !(hasWriting(d) || d.name) || justLooking(now.current.list, d, clientId)) return;
-        guest.send({ type: 'submission', data: { ...forTeacher(now.current.list, d, clientId), clientId, paper: paperOf(paper), updatedTimestamp: d.updatedTimestamp || Date.now() } });
+        guest.send({ type: 'submission', data: { ...forTeacher(now.current.list, d, clientId), clientId: d.clientId || clientId, paper: paperOf(paper), updatedTimestamp: d.updatedTimestamp || Date.now() } });
     };
     /** open … 提出ずみ・完了したものでも（先生が見た作品をえらぶときだけ） */
     const edit = (patch, open) => {
@@ -519,9 +522,11 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     };
     /** さし絵を入れている とちゅうか。とちゅうなら知らせる（いま出すと、入れている絵が ぬけてしまう） */
     const picsComing = () => { if (picBusy) toast('さし{絵|え}を {入|い}れている とちゅうです。おわってから、もう一度 おしてください。', 'info'); return picBusy; };
+    /** ファイルにする。先生が見たのが、この作品でなければ、見たほうも入れる（ほかの端末で開いたときに、この作品が返ってきたことにならないように。sync.js の admitFile） */
     const exportWork = async (d) => {
         if (picsComing()) return;
-        const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, { kind: 'work' }, { drafts: [forTeacher(now.current.list, d, clientId)] });
+        const s = seenItem(d), data = { ...forTeacher(now.current.list, d, clientId), ...(s && { seen: { ...partOf(s), clientId: s.by, updatedTimestamp: s.written } }) };
+        const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, { kind: 'work' }, { drafts: [data] });
         toast(lost ? `ファイルに しました。でも、さし{絵|え}が ${lost}まい 見つからず、{入|い}っていません。` : 'ファイルに しました。ダウンロードの フォルダーに あります。', lost ? 'error' : 'success');
     };
     const takeFiles = async (files) => {
@@ -534,28 +539,26 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         if (how.includes('ok')) { openLibrary('libs'); tell('{学級文庫|がっきゅうぶんこ}を {入|い}れました。ネットが なくても {読|よ}めます。'); }
         else if (how.includes('full')) toast('この{端末|たんまつ}が いっぱいで、{学級文庫|がっきゅうぶんこ}を しまえませんでした', 'error');
         if (how.some(x => x !== 'none') && packs.length === shelfs.length) return;
-        const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(admitDraft(d)));
+        const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(admitFile);
         if (!works.length) { toast('この ファイルは {開|ひら}けませんでした', 'error'); return; }
         commit();
         const from = now.current.draft, done = [], kept = [], undo = [], spare = [];
         let list = now.current.list;
-        for (const w of works) {
-            // 先生に渡すために「提出」の印がついたファイルも、開いたら、つづきを書けるようにする（もう出したことは、handed に残す）
-            const d = { ...w, status: w.status !== 'submitted' ? w.status : w.returnedAt ? 'rework' : 'draft', handed: handMark(w) }, mine = list.find(x => x.id === d.id);
+        for (const [d, seen] of works) {
+            const mine = list.find(x => x.id === d.id);
             // 名前の無いファイルは、先生がクラスに配った「書き出し」。みんな同じ番号なので、この子の作品として、番号をつけ直す
-            let x = mine ? openCopy(mine, d, clientId) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? { ...d, id: uuid(), class: d.class || from.class, name: from.name } : d;
+            let x = mine ? openCopy(mine, d, clientId, seen) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? { ...d, id: uuid(), class: d.class || from.class, name: from.name } : d;
             if (x === mine && !mine.deletedAt) kept.push(d);        // この端末のもののほうが新しい（か、同じ）
             if (mine && !sameWork(x, mine, OWN_KEYS)) {
                 if (!sameWork(x, mine, SEEN_KEYS)) remember(mine.content, mine.id, wholeOf(mine));
                 undo.push(mine);
             }
-            // 先生が見たのは、返されたファイルのほうか、この端末で「完了」になっていたもの（それも、もうべつの端末のものだったら、前に控えてある）
-            const back = mine && x.elsewhere && penTime(d) > penTime(mine);
-            if (back || (mine && x.elsewhere && !mine.elsewhere)) rememberSeen(back ? d : mine, x.elsewhere);
+            const shown = seenBy(mine, x, d, seen);
+            if (shown) rememberSeen(shown, x.elsewhere);
             x = meet(x);
             const old = mine && keepOld(mine, x, clientId);
             if (old) { spare.push(old); list = [old, ...list]; }
-            const next = { ...x, deletedAt: undefined, fileFrom: w.clientId && w.clientId !== clientId ? w.clientId : x.fileFrom };
+            const next = { ...x, deletedAt: undefined, fileFrom: d.clientId && d.clientId !== clientId ? d.clientId : x.fileFrom };
             list = upsert(list, next); done.push(next);
         }
         put({ list }); store();
