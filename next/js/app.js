@@ -1112,6 +1112,7 @@ const NOTES = ['最後まで、よくがんばって書けました。', '読ん
 const LINK_VERSION = 2;
 const PING = 15000;
 const SILENT = 45000;
+const RING = 5000;
 const WAITS = [1000, 2000, 4000, 8000, 15000, 30000];
 const waitFor = n => WAITS[Math.min(n, WAITS.length - 1)] * (0.7 + Math.random() * 0.6);
 const read = raw => {
@@ -1374,6 +1375,7 @@ class RoomGuest {
   hang() {
     clearTimeout(this.timer);
     clearTimeout(this.wait);
+    clearTimeout(this.ring);
     clearInterval(this.beat);
     const c = this.conn;
     this.conn = null;
@@ -1386,6 +1388,7 @@ class RoomGuest {
     this.hang();
     this.say(w.first ? 'calling' : 'again');
     this.wait = setTimeout(() => this.fail('silent'), 15000);
+    this.dials = 0;
     const p = this.peer;
     if (p && p.open && !p.disconnected && !p.destroyed) {
       this.dial(p, w);
@@ -1401,6 +1404,10 @@ class RoomGuest {
     q.on('error', e => {
       if (this.peer !== q || !this.want) return;
       if (this.state === 'on' && this.conn && this.conn.open) return;
+      if (e.type === 'webrtc' && this.dials < 3) {
+        this.redial();
+        return;
+      }
       this.fail(e.type === 'peer-unavailable' ? 'nobody' : e.type === 'browser-incompatible' ? 'browser' : 'net');
     });
   }
@@ -1417,6 +1424,10 @@ class RoomGuest {
       return;
     }
     const mine = () => this.conn === c;
+    if (++this.dials < 2) this.ring = setTimeout(() => {
+      const pc = c.peerConnection;
+      if (mine() && !c.open && pc && pc.signalingState === 'have-local-offer') this.redial();
+    }, RING);
     c.on('open', () => {
       if (!mine()) return;
       clearTimeout(this.wait);
@@ -1455,6 +1466,14 @@ class RoomGuest {
     };
     c.on('close', lost);
     c.on('error', lost);
+  }
+  redial() {
+    const c = this.conn,
+      p = this.peer;
+    clearTimeout(this.ring);
+    this.conn = null;
+    drop(c, 'close');
+    if (this.want && p && p.open && !p.disconnected && !p.destroyed) this.dial(p, this.want);
   }
   fail(why) {
     const w = this.want;
@@ -4535,8 +4554,31 @@ const PrintBook = ({
     i: i
   }))));
 };
-const PeerJs = function (...a) {
-  return new window.Peer(...a);
+let linkKey = null;
+const makeLinkKey = async () => {
+  try {
+    const k = await window.RTCPeerConnection.generateCertificate({
+      name: 'ECDSA',
+      namedCurve: 'P-256'
+    });
+    new window.RTCPeerConnection({
+      certificates: [k]
+    }).close();
+    linkKey = k;
+  } catch (e) {}
+};
+makeLinkKey();
+const PeerJs = function (id) {
+  const good = linkKey && linkKey.expires > Date.now() + 86400000;
+  if (!good) makeLinkKey();
+  return new window.Peer(id, {
+    config: {
+      ...window.peerjs.util.defaultConfig,
+      ...(good ? {
+        certificates: [linkKey]
+      } : {})
+    }
+  });
 };
 const useRoom = h => {
   const now = useRef(h);

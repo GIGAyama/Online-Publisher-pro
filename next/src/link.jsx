@@ -1,5 +1,22 @@
 /* link.jsx — 先生の端末と児童の端末をつなぐ画面。つなぎ方そのものは peer.js */
-const PeerJs = function (...a) { return new window.Peer(...a); };     // vendor/libs.js の Peer（使うときに読む）
+/** つなぐためのかぎを、先に作っておく。
+ *  ⚠️ 部品にまかせると、線ごとに作る。ほかの児童とやりとりしている最中だと、Chromium は、まれにかぎができる前に先へ進んで、つなぐのに失敗する
+ *     （「Fingerprint provided but no identity available」。そのままで 1 万回に 3〜6 回。先に作ったかぎを渡すと 0 回）。失敗した線は、やり直しても直らない */
+let linkKey = null;
+const makeLinkKey = async () => {
+    try {
+        const k = await window.RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
+        new window.RTCPeerConnection({ certificates: [k] }).close();      // このブラウザが、受けとるかぎか
+        linkKey = k;
+    } catch (e) { /* 作れないブラウザでは、これまでどおり、部品にまかせる */ }
+};
+makeLinkKey();
+/** vendor/libs.js の Peer（使うときに読む）。かぎの期限は 30 日。切れたものを渡すと、つなげなくなるので、近ければ使わずに作り直す */
+const PeerJs = function (id) {
+    const good = linkKey && linkKey.expires > Date.now() + 86400000;
+    if (!good) makeLinkKey();
+    return new window.Peer(id, { config: { ...window.peerjs.util.defaultConfig, ...(good ? { certificates: [linkKey] } : {}) } });
+};
 
 /** 先生の部屋。h: { onMessage(data, guest), hello(), onRoom(room) } は、いつも新しいものを使う */
 const useRoom = (h) => {
