@@ -120,7 +120,7 @@ const LibraryWindow = ({ lib, linked, onConnect, onClose, onFiles, first }) => {
             </div>
             <div className="shrink-0 px-2 sm:px-3 pt-2 flex flex-wrap items-center gap-2">
                 <Tabs label="本だなの種類" tone="green" value={tab} onChange={setTab} items={[['class', <><i className="bi bi-people-fill" aria-hidden="true"></i><span>いまの クラス</span></>], ['libs', <><i className="bi bi-archive-fill" aria-hidden="true"></i><span>{furi('{学級文庫|がっきゅうぶんこ}')}</span></>]]} className="flex-[1_1_18rem] max-w-md" />
-                {tab === 'class' && room && room.open && room.list.length > 1 && <label className="flex items-center gap-2 text-sm font-bold text-slate-800">{furi('ならべ{方|かた}')}
+                {tab === 'class' && room && room.open && room.list.length > 1 && <label className="flex items-center gap-2 text-sm font-bold text-slate-800"><span>{furi('ならべ{方|かた}')}</span>
                     <select value={sort} onChange={e => setSort(e.target.value)} className="field !w-auto">{SHELF_SORTS.map(([v, t]) => <option key={v} value={v}>{plainText(t)}</option>)}</select></label>}
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 flex flex-col">

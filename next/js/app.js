@@ -4114,6 +4114,7 @@ const Voices = ({
     },
     [busy, setBusy] = useState(false),
     area = useRef(null),
+    head = useRef(null),
     t = kid ? furi : plainText;
   const add = w => {
     const next = text ? `${text}${/[。！？]\s*$/.test(text) ? '' : '。'}${w}` : w,
@@ -4131,13 +4132,24 @@ const Voices = ({
     const w = text.trim();
     if (!w || busy) return;
     setBusy(true);
-    if (await onSay(w)) setText('');
+    if (await onSay(w)) {
+      setText('');
+      setTimeout(stay, 60);
+    }
     setBusy(false);
+  };
+  const stay = () => {
+    const a = document.activeElement;
+    if (head.current && (!a || a === document.body || a.disabled)) head.current.focus({
+      preventScroll: true
+    });
   };
   return React.createElement("section", {
     "aria-label": "\u611F\u60F3",
     className: `flex flex-col min-h-0 bg-white ${className}`
   }, React.createElement("h3", {
+    ref: head,
+    tabIndex: -1,
     className: "shrink-0 px-3 pt-3 font-bold text-slate-900"
   }, React.createElement("i", {
     className: "bi bi-chat-heart-fill text-rose-700 mr-2",
@@ -6147,7 +6159,9 @@ const StudentApp = ({
       if (mail.receive(m) || lib.receive(m)) return;
       if (m.type === 'return') takeReturn(m.data);else if (m.type === 'room') {
         setKlass(normalizeClassInfo(m));
-        if (m.hi) sendLive();
+        if (m.hi) {
+          if (waiting.current) waiting.current.again();else sendLive();
+        }
       } else if (!waiting.current || waiting.current.id !== m.id) return;else if (m.type === 'part') waiting.current.more(Math.max(0, Number(m.left) || 0));else if (m.type === 'ack' || m.type === 'full') waiting.current.done(m.type === 'ack' ? '' : 'full', Number(m.lost) || 0);
     },
     onHost: (h, before) => {
@@ -6178,6 +6192,11 @@ const StudentApp = ({
     return new Promise(done => {
       const again = setTimeout(() => guest.send(m), 4000);
       let end = setTimeout(() => finish('silent'), 10000);
+      const resend = () => {
+        clearTimeout(end);
+        end = setTimeout(() => finish('silent'), 20000);
+        guest.send(m);
+      };
       const finish = (why, lost = 0) => {
         clearTimeout(again);
         clearTimeout(end);
@@ -6195,7 +6214,8 @@ const StudentApp = ({
       waiting.current = {
         id: d.id,
         done: finish,
-        more
+        more,
+        again: resend
       };
     });
   };
@@ -7462,7 +7482,7 @@ const LibraryWindow = ({
     className: "flex-[1_1_18rem] max-w-md"
   }), tab === 'class' && room && room.open && room.list.length > 1 && React.createElement("label", {
     className: "flex items-center gap-2 text-sm font-bold text-slate-800"
-  }, furi('ならべ{方|かた}'), React.createElement("select", {
+  }, React.createElement("span", null, furi('ならべ{方|かた}')), React.createElement("select", {
     value: sort,
     onChange: e => setSort(e.target.value),
     className: "field !w-auto"

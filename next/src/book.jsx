@@ -164,12 +164,14 @@ const SAY_WORDS = ['「　　」のところが、すきです。', 'ようす�
 const typed = new Map();       // 書きかけの感想（本の番号 → 文）。本を閉じて、また開いても、つづきから書けるように
 /** 感想の一覧と、書くところ。say: 'check'|'now'|'off'（null なら、書けない）   onSay(text) → 送れたか   tools(v) … 先生だけのボタン */
 const Voices = ({ id, voices, waiting = NONE, say, onSay, tools, kid, className = '' }) => {
-    const [text, putText] = useState(() => typed.get(id) || ''), setText = (v) => { typed.set(id, v); putText(v); }, [busy, setBusy] = useState(false), area = useRef(null), t = kid ? furi : plainText;
+    const [text, putText] = useState(() => typed.get(id) || ''), setText = (v) => { typed.set(id, v); putText(v); }, [busy, setBusy] = useState(false), area = useRef(null), head = useRef(null), t = kid ? furi : plainText;
     const add = (w) => { const next = text ? `${text}${/[。！？]\s*$/.test(text) ? '' : '。'}${w}` : w, at = next.indexOf('　　', text.length); setText(next.slice(0, VOICE_MAX)); setTimeout(() => { const a = area.current; if (!a) return; a.focus(); if (at >= 0) a.setSelectionRange(at, at + 2); }, 0); };
-    const send = async (e) => { e.preventDefault(); const w = text.trim(); if (!w || busy) return; setBusy(true); if (await onSay(w)) setText(''); setBusy(false); };
+    const send = async (e) => { e.preventDefault(); const w = text.trim(); if (!w || busy) return; setBusy(true); if (await onSay(w)) { setText(''); setTimeout(stay, 60); } setBusy(false); };
+    // 送ると「おくる」が押せなくなり、キーボードで使っている子の居場所が、ページのはじめにもどってしまう
+    const stay = () => { const a = document.activeElement; if (head.current && (!a || a === document.body || a.disabled)) head.current.focus({ preventScroll: true }); };
     return (
         <section aria-label="感想" className={`flex flex-col min-h-0 bg-white ${className}`}>
-            <h3 className="shrink-0 px-3 pt-3 font-bold text-slate-900"><i className="bi bi-chat-heart-fill text-rose-700 mr-2" aria-hidden="true"></i>{t('{感想|かんそう}')} {voices.length}</h3>
+            <h3 ref={head} tabIndex={-1} className="shrink-0 px-3 pt-3 font-bold text-slate-900"><i className="bi bi-chat-heart-fill text-rose-700 mr-2" aria-hidden="true"></i>{t('{感想|かんそう}')} {voices.length}</h3>
             <ul className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
                 {!voices.length && !waiting.length && <li className="text-slate-700 leading-loose">{t(say && say !== 'off' ? 'さいしょの {感想|かんそう}を {書|か}いてみよう。' : 'まだ {感想|かんそう}は ありません。')}</li>}
                 {voices.map(v => (

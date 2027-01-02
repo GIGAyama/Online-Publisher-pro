@@ -362,6 +362,7 @@ Google Apps Script には実行量の上限があります。**1クラス（40�
 ├── .github/dependabot.yml
 ├── docs/CHANGELOG.md       # 使う人から見て変わったこと（giga-school.com に出る）
 ├── docs/note/              # note 掲載用の紹介記事と画像（アプリは読み込まない）
+├── next/                   # GAS を使わない版のためし（作りかけ。上のファイルとは、まったく別に動く。next/README.md）
 └── pwa/                    # インストール可能なPWAシェル（任意）
     ├── index.html          # GASウェブアプリを全画面で包むシェル
     ├── manifest.webmanifest

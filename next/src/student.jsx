@@ -542,7 +542,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         onMessage: (m) => {
             if (mail.receive(m) || lib.receive(m)) return;
             if (m.type === 'return') takeReturn(m.data);
-            else if (m.type === 'room') { setKlass(normalizeClassInfo(m)); if (m.hi) sendLive(); }
+            else if (m.type === 'room') { setKlass(normalizeClassInfo(m)); if (m.hi) { if (waiting.current) waiting.current.again(); else sendLive(); } }
             else if (!waiting.current || waiting.current.id !== m.id) return;
             else if (m.type === 'part') waiting.current.more(Math.max(0, Number(m.left) || 0));       // 文は とどいた。絵を、じゅんばんに とりに来ている
             else if (m.type === 'ack' || m.type === 'full') waiting.current.done(m.type === 'ack' ? '' : 'full', Number(m.lost) || 0);
@@ -567,10 +567,12 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         return new Promise(done => {
             const again = setTimeout(() => guest.send(m), 4000);
             let end = setTimeout(() => finish('silent'), 10000);
+            // とちゅうで切れて、つなぎ直した：もう一度送る（先生の端末は、いなくなった児童に返す返事を、もう持っていないことがある。同じ作品なので、2 つにはならない）
+            const resend = () => { clearTimeout(end); end = setTimeout(() => finish('silent'), 20000); guest.send(m); };
             const finish = (why, lost = 0) => { clearTimeout(again); clearTimeout(end); waiting.current = null; setSendLeft(0); picLost.current = lost; done(why); };
             // 絵の順番を待っているあいだは、先生の端末が 3 秒ごとに「あと何まい」と言ってくる。それが 20 秒とだえたら、あきらめる
             const more = (left) => { clearTimeout(again); clearTimeout(end); end = setTimeout(() => finish('silent'), 20000); setSendLeft(left); };
-            waiting.current = { id: d.id, done: finish, more };
+            waiting.current = { id: d.id, done: finish, more, again: resend };
         });
     };
     const sendWork = async () => {
