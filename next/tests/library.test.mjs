@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import './setup.mjs';
 import { normalizeDraft } from '../src/store.js';
 import { VOICES_MAX } from '../src/shape.js';
-import { isOut, shelfState, lookKey, outWorks, publish, unpublish, cardOf, toBook, tidyBook, tidyCard, addVoice, writerOf, showVoice, dropVoice, undropVoice, waitingVoices, withOpenVoices, voicesOf, bothShelves, picIdsOf, SAY_EACH } from '../src/library.js';
+import { isOut, shelfState, lookKey, outWorks, publish, unpublish, setPub, cardOf, toBook, tidyBook, tidyCard, addVoice, writerOf, showVoice, dropVoice, undropVoice, waitingVoices, withOpenVoices, voicesOf, bothShelves, picIdsOf, SAY_EACH } from '../src/library.js';
 
 const mark = (n) => String(n).padStart(64, '0');
 const RULE = { say: 'check', names: true };
@@ -22,22 +22,31 @@ const full = (o) => seen(normalizeDraft({
 
 test('ほかの児童へ行くものに、見せないものが 1 つも入らない', () => {
   const d = full();
-  for (const x of [cardOf(d, RULE, 'だれか'), toBook(d, RULE), voicesOf(d)]) assert.ok(!JSON.stringify(x).includes('ひみつ'), JSON.stringify(x));
+  for (const x of [cardOf(d, RULE, true), toBook(d, RULE), voicesOf(d)]) assert.ok(!JSON.stringify(x).includes('ひみつ'), JSON.stringify(x));
   // 項目そのものも、決めたものだけ（作品に何かを足しても、だまって広まらない）
   assert.deepEqual(Object.keys(toBook(d, RULE)).sort(), ['at', 'content', 'id', 'look', 'name', 'pics', 'title', 'voices']);
-  assert.deepEqual(Object.keys(cardOf(d, RULE, 'x')).sort(), ['id', 'look', 'mine', 'name', 'pics', 'title', 'voices']);
+  assert.deepEqual(Object.keys(cardOf(d, RULE)).sort(), ['id', 'look', 'mine', 'name', 'pics', 'title', 'voices']);
   assert.deepEqual(Object.keys(voicesOf(d)[0]).sort(), ['at', 'id', 'name', 'ok', 'text']);
   assert.equal(toBook(d, RULE).id, 'book-1');                   // 作品の番号ではなく、本の番号
 });
 
 test('「名前を出さない」なら、書いた人も、感想を書いた人も、名前が出ない', () => {
-  const quiet = { say: 'check', names: false }, s = JSON.stringify([cardOf(full(), quiet, 'x'), toBook(full(), quiet)]);
+  const quiet = { say: 'check', names: false }, s = JSON.stringify([cardOf(full(), quiet), toBook(full(), quiet)]);
   assert.ok(!/さくら|はると|ゆい/.test(s), s);
   assert.ok(!JSON.stringify(withOpenVoices(full(), false)).includes('はると'));
 });
 
-test('自分の本には印がつく。その印のために、端末の番号は送らない', () => {
-  assert.equal(cardOf(full(), RULE, 'ひみつの端末').mine, true); assert.equal(cardOf(full(), RULE, 'ほか').mine, false); assert.equal(cardOf(full({ clientId: '' }), RULE, '').mine, false);
+test('自分の本には印がつく。分からないときは、つけない。その印のために、端末の番号は送らない', () => {
+  assert.equal(cardOf(full(), RULE, true).mine, true); assert.equal(cardOf(full(), RULE, false).mine, false); assert.equal(cardOf(full(), RULE).mine, false);
+});
+
+test('本だなのものを変えたら、先生が前にさわったどの時刻よりも、かならず後になる（端末の時計が直ったあとでも、つないだときに届く）', () => {
+  const ways = { publish: (d, t) => publish({ ...d, pub: undefined }, t), again: (d, t) => publish({ ...d, content: '直した文' }, t), unpublish, setPub: (d, t) => setPub(d, undefined, t), addVoice: (d, t) => addVoice(d, { id: 'n', text: 'よい', name: 'はると', from: 'c9' }, RULE, t).d, showVoice: (d, t) => showVoice(d, 'v2', t), dropVoice: (d, t) => dropVoice(d, 'v1', t), undropVoice: (d, t) => undropVoice(d, { id: 'v9', name: 'は', text: 'よい', at: 3, ok: true }, t) };
+  for (const [name, change] of Object.entries(ways)) {
+    for (const k of ['shelfAt', 'teacherAt', 'returnedAt']) { const x = change(full({ shelfAt: 5, teacherAt: 5, returnedAt: 5, [k]: 5000 }), 100); assert.equal(x.shelfAt, 5001, `${name} ${k}`); if (/ub/.test(name) || name === 'again') assert.equal(x.pubAt, 5001, `${name} ${k}`); }
+    assert.equal(change(full({ shelfAt: 5 }), 100).shelfAt, 100, name);
+  }
+  assert.equal(addVoice(full(), { id: 'n', text: 'よい', name: 'はると', from: 'c9' }, RULE, 3).d.voices.find((v) => v.id === 'n').at, 3);      // 感想を書いた時刻は、そのまま
 });
 
 test('本だなに出るのは、先生が出したものだけ。直しているあいだは出ない', () => {
@@ -61,7 +70,7 @@ test('出したあとで中身が変わったら、先生が見るまで、友�
 test('感想：先生がたしかめるまで、だれにも見えない', () => {
   const d = full({ voices: undefined }), r = addVoice(d, { id: 'n1', text: ' すてき ', name: 'はると', from: 'c1' }, RULE, 50);
   assert.equal(r.how, 'wait'); assert.equal(r.d.voices[0].text, 'すてき'); assert.equal(r.d.voices[0].ok, false);
-  assert.equal(toBook(r.d, RULE).voices.length, 0); assert.equal(cardOf(r.d, RULE, 'x').voices, 0); assert.deepEqual(withOpenVoices(r.d).voices, []);
+  assert.equal(toBook(r.d, RULE).voices.length, 0); assert.equal(cardOf(r.d, RULE).voices, 0); assert.deepEqual(withOpenVoices(r.d).voices, []);
   assert.equal(waitingVoices([r.d]).length, 1);
   const shown = showVoice(r.d, 'n1', 60);
   assert.equal(toBook(shown, RULE).voices.length, 1); assert.equal(waitingVoices([shown]).length, 0); assert.equal(shown.shelfAt, 60); assert.equal(shown.teacherAt, d.teacherAt);        // 赤ペンの時刻は、動かさない

@@ -58,6 +58,17 @@ const MarkCard = ({ marks, at, onAt, text, onDone, onGo, locked }) => {
     );
 };
 
+/** 先生が見たのが、ここにあるものとちがう作品（べつの端末でつくったもの・前に出したもの）のとき。おすと「前の文にもどす」が開く（onOpen が無ければ、知らせるだけ） */
+const Elsewhere = ({ d, onOpen }) => {
+    const Row = onOpen ? 'button' : 'p';
+    return (
+        <Row {...(onOpen && { type: 'button', onClick: onOpen })} className={`w-full min-h-[48px] flex items-center gap-2 px-3 py-1 rounded-xl bg-amber-50 border border-amber-300 text-left text-sm font-bold text-amber-950 leading-loose ${onOpen ? 'hover:bg-amber-100' : ''}`}>
+            <span className="flex-1 min-w-0">{furi(`{先生|せんせい}が ${doneApart(d) ? '「{完了|かんりょう}」に した' : '見た'}のは、${d.elsewhere === 'before' ? '{前|まえ}に {出|だ}した' : 'べつの{端末|たんまつ}の'} {作品|さくひん}です。`)}</span>
+            {onOpen && <span className="shrink-0 underline underline-offset-4">見る</span>}
+        </Row>
+    );
+};
+
 /** 組み立てメモ（はじめ・中・終わり） */
 const PlanPanel = ({ memo, onChange, onInsert, locked }) => (
     <div className="space-y-2">
@@ -251,15 +262,29 @@ const WorksModal = ({ isOpen, onClose, list, currentId, isNew, onOpen, onRead, o
     );
 };
 
-/** 前の文にもどす。まとめて消したとき・3 分ごと・提出するときに、控えがとってある */
-const HistoryModal = ({ isOpen, onClose, items, onPick }) => (
-    <Modal isOpen={isOpen} onClose={onClose} title={furi('{前|まえ}の文に もどす')} maxWidth="max-w-lg">
+/** 前の文の控え x をえらんだときに、変わるところ（題名・さし絵・本の見た目も控えてあれば、それも）。wholeOf … それを、作品から控える形 */
+const partOf = (x) => ({ content: x.text, ...(x.pics && { title: x.title, pics: x.pics.length ? x.pics : undefined, book: x.book || undefined }) });
+const wholeOf = (d) => ({ title: d.title, pics: d.pics || NONE, book: d.book || null });
+/** 作品 d の、前の文の控え → えらべるもの。seen … 先生がいちばんあとに見た、ちがう作品（提出ずみ・完了のときは、これだけ） */
+const oldOnes = (d, locked) => {
+    const all = load(HISTORY_KEY, []).filter(x => x.id === d.id), top = d.elsewhere && all.find(x => x.elsewhere);
+    return all.map(x => (x === top ? { ...x, seen: true } : x)).filter(x => (x.seen || !locked) && !sameWork({ ...d, ...partOf(x) }, d, SEEN_KEYS));
+};
+/** 作品 d が、先生がいちばんあとに見た作品と同じになったら、知らせ（elsewhere）をとる。それが「完了」なら、こちらも「完了」にする（もう一度出して、完了したものを置きかえないように） */
+const meet = (d) => {
+    const x = d.elsewhere && load(HISTORY_KEY, []).find(y => y.id === d.id && y.elsewhere);
+    return x && sameWork({ ...d, ...partOf(x) }, d, SEEN_KEYS) ? { ...d, elsewhere: undefined, status: doneApart(d) ? 'completed' : d.status } : d;
+};
+/** 前の文にもどす。まとめて消したとき・3 分ごと・提出するときに、控えがとってある。locked … 先生が見た作品を、見るだけ（えらぶことはできる） */
+const HistoryModal = ({ isOpen, onClose, items, onPick, locked }) => (
+    <Modal isOpen={isOpen} onClose={onClose} title={furi(locked ? '{先生|せんせい}が 見た {作品|さくひん}' : '{前|まえ}の文に もどす')} maxWidth="max-w-lg">
         {items.length === 0 ? <p className="py-6 text-center text-slate-700 leading-loose">{furi('まだ {控|ひか}えが ありません。{書|か}いていると、ときどき じどうで とっておきます。')}</p> : <>
-            <p className="mb-3 text-slate-700 leading-loose">{furi('えらぶと、作文が そのときの文に もどります。いまの文も、ここに のこります。')}</p>
+            <p className="mb-3 text-slate-700 leading-loose">{furi(locked ? 'えらぶと、この{端末|たんまつ}の {作品|さくひん}も、{先生|せんせい}が 見た ほうに なります。' : 'えらぶと、作文が そのときの文に もどります。いまの文も、ここに のこります。')}</p>
             <ul className="space-y-2">
                 {items.map((x, i) => (
                     <li key={i}><button type="button" onClick={() => onPick(x)} className="w-full min-h-[48px] px-3 py-2 text-left rounded-xl border border-slate-300 hover:bg-orange-50">
-                        <b>{ago(x.at)}</b><span className="ml-2 text-sm">{countChars(x.text)}字</span>
+                        <b>{x.elsewhere ? furi(x.elsewhere === 'before' ? '{前|まえ}に {出|だ}した {作品|さくひん}' : 'べつの{端末|たんまつ}の {作品|さくひん}') : ago(x.at)}</b><span className="ml-2 text-sm">{countChars(x.text)}字{x.pics && x.pics.length ? furi(`・さし{絵|え} ${x.pics.length}まい`) : ''}</span>
+                        {x.pics && <span className="block text-sm font-bold break-all">{x.title || 'だいめい なし'}</span>}
                         <span className="block text-sm text-slate-700 line-clamp-2">…{x.text.trim().slice(-70)}</span>
                     </button></li>
                 ))}
@@ -351,7 +376,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     /** べつのタブのぶんを合わせた一覧を、この画面にも出す。打っている最中の作品は、文はそのままにして、赤ペンだけを受けとる */
     const adopt = (list) => {
         const d = now.current.draft, x = list.find(y => y.id === d.id);
-        put({ list, draft: !x || x === d ? d : now.current.saved ? { ...x, deletedAt: undefined } : joinCopies({ ...d, updatedTimestamp: Date.now() }, x) });
+        put({ list, draft: !x || x === d ? d : now.current.saved ? { ...x, deletedAt: undefined } : joinCopies({ ...d, updatedTimestamp: timeAfter(x.updatedTimestamp) }, x) });
     };
     const store = () => {
         const r = shelf.save(now.current.list);
@@ -359,12 +384,14 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         setFull(!(save(AUTOSAVE_KEY, now.current.draft) && r.ok));
     };
     useOtherTabs(STUDENT_DB_KEY, () => { const list = shelf.pull(now.current.list); if (list) { adopt(list); if (shelf.owed) store(); } });
-    const remember = (text, id = now.current.draft.id) => { save(HISTORY_KEY, addHistory(load(HISTORY_KEY, []), { id, at: Date.now(), text })); };
+    const remember = (text, id = now.current.draft.id, more) => { save(HISTORY_KEY, addHistory(load(HISTORY_KEY, []), { id, at: Date.now(), text, ...more })); };
+    /** 先生が見た作品 d を、えらべるように控える（elsewhere … acceptReturn を見る）。文だけにすると、えらんで出し直したときに、絵がぬけてしまう */
+    const rememberSeen = (d, elsewhere) => remember(d.content, d.id, { elsewhere, ...wholeOf(d) });
     /** いまの作品を、一覧に入れて、先生へも送る */
     const commit = () => {
         clearTimeout(timer.current); dirtyAt.current = 0;
         if (now.current.saved) return;
-        const d = { ...now.current.draft, ...stampTime(), clientId, paper: paperOf(paper), deletedAt: undefined };
+        const d = { ...now.current.draft, ...stampTime(now.current.draft), clientId, paper: paperOf(paper), deletedAt: undefined };
         put({ draft: d, list: hasWriting(d) || now.current.list.some(x => x.id === d.id) ? upsert(now.current.list, d) : now.current.list, saved: true });
         store();
         const last = load(HISTORY_KEY, []).find(x => x.id === d.id);
@@ -373,15 +400,16 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     };
     /** 書いているとちゅうのものを、先生の画面にも出す。
      *  前の版の先生の端末には送らない（届いたもので、入れたばかりの赤ペンごと、まるごと置きかえてしまうため）。
-     *  提出したもの・完了したものも送らない（先生が一覧から消したものが、つなぐたびにもどってしまうため） */
+     *  提出したもの・完了したものも送らない（先生が一覧から消したものが、つなぐたびにもどってしまうため）。友だちの作品を開いただけのものも、送らない（justLooking） */
     const sendLive = () => {
         const d = now.current.draft;
-        if (guest.v < 2 || busy.current || isLocked(d) || !(hasWriting(d) || d.name)) return;
-        guest.send({ type: 'submission', data: { ...d, clientId, paper: paperOf(paper), updatedTimestamp: d.updatedTimestamp || Date.now() } });
+        if (guest.v < 2 || busy.current || isLocked(d) || !(hasWriting(d) || d.name) || justLooking(now.current.list, d, clientId)) return;
+        guest.send({ type: 'submission', data: { ...forTeacher(now.current.list, d, clientId), clientId, paper: paperOf(paper), updatedTimestamp: d.updatedTimestamp || Date.now() } });
     };
-    const edit = (patch) => {
+    /** open … 提出ずみ・完了したものでも（先生が見た作品をえらぶときだけ） */
+    const edit = (patch, open) => {
         const d = now.current.draft;
-        if (isLocked(d) || busy.current) return;
+        if ((isLocked(d) && !open) || busy.current) return;
         put({ draft: { ...d, ...patch }, saved: false });
         keepDraft();
         dirtyAt.current = dirtyAt.current || Date.now();
@@ -389,13 +417,16 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         timer.current = setTimeout(commit, Math.min(600, Math.max(0, dirtyAt.current + 4000 - Date.now())));   // 打ちつづけていても、4 秒に 1 回は送る
     };
     /** more … 文といっしょに変えるもの */
-    const write = (text, more) => {
-        const content = capText(text), before = now.current.draft.content, p = past.current, t = Date.now(), last = p.back[p.back.length - 1];
+    const write = (content, more, open) => {
+        const before = now.current.draft.content;
+        // 長すぎて入りきらないときは、何も変えない（うしろの文が、だまって切れないように）
+        if (content.length > before.length && capText(content) !== content) { toast('{長|なが}すぎて、{入|はい}りませんでした', 'error'); return; }
+        const p = past.current, t = Date.now(), last = p.back[p.back.length - 1];
         // もどす の 1 歩分。1 字ずつではなく、手が止まったところか、20 字くらいまとめて
         if (last === undefined || t - p.at > 1200 || Math.abs(before.length - last.length) >= 20 || before.length - content.length >= 10) { if (last !== before) p.back.push(before); if (p.back.length > 200) p.back.shift(); }
         p.at = t; p.fwd = [];
         if (before.length - content.length >= 30) remember(before);
-        edit({ content, ...more });
+        edit({ content, ...more }, open);
     };
     /** もどす（from が back）・やり直す（from が fwd） */
     const step = (from, to) => {
@@ -447,18 +478,26 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         setTimeout(() => titleBox.current && titleBox.current.focus(), 50);
     };
     /** 知らせの「もどす」。その作品 id を開いていなければ、開いてから、もどす（おすまでのあいだに、べつの作品を開いていることがある） */
-    const revert = (id, run) => {
+    const revert = (id, run, open) => {
         if (now.current.draft.id !== id) { const d = now.current.list.find(x => x.id === id && !x.deletedAt); if (!d) return; openWork(d); }
-        if (isLocked(now.current.draft) || busy.current) toast('いまは {直|なお}せないので、もどせませんでした', 'info'); else run(now.current.draft);
+        if ((isLocked(now.current.draft) && !open) || busy.current) toast('いまは {直|なお}せないので、もどせませんでした', 'info'); else run(now.current.draft);
     };
     /** 作品 id を変える（開いていなくても）→ 変えられたか。make(作品) … 変えるところ。null なら変えない */
     const alter = (id, make) => {
         const mine = now.current.draft.id === id, d = mine ? now.current.draft : now.current.list.find(x => x.id === id && !x.deletedAt), patch = d && !isLocked(d) && !(mine && busy.current) && make(d);
         if (!patch) return false;
-        if (mine) edit(patch); else { put({ list: upsert(now.current.list, { ...d, ...patch, ...stampTime() }) }); store(); }
+        if (mine) edit(patch); else { put({ list: upsert(now.current.list, { ...d, ...patch, ...stampTime(d) }) }); store(); }
         return true;
     };
-    const twinOf = (d) => normalizeDraft({ id: uuid(), title: d.title, class: d.class, name: d.name, content: d.content, memo: d.memo, pics: d.pics, book: d.book });
+    /** 前の文の控え x にする */
+    const pickOld = (d, x) => {
+        const next = meet({ ...d, ...partOf(x) }), met = next.elsewhere !== d.elsewhere, part = { ...partOf(x), ...(met && { elsewhere: undefined, status: next.status }) }, old = keepPics(d, next);
+        if (old) { put({ list: [old, ...now.current.list] }); store(); }
+        moveCaret(x.text.length); write(x.text, part, met);
+        remember(d.content, d.id, x.pics && wholeOf(d));
+        // 取り消すときは、変えたところだけを、もとにもどす
+        toast(met ? `{先生|せんせい}が 見た ほうに しました。${old ? 'さっきの {作品|さくひん}は、ごみ{箱|ばこ}に あります。' : ''}` : '{前|まえ}の文に もどしました', 'success', { label: '{取|と}り{消|け}す', run: () => revert(d.id, () => write(d.content, Object.fromEntries(Object.keys(part).map(k => [k, d[k]])), met), met) });
+    };
     const copy = (d) => {
         const c = twinOf(d);
         show(c); put({ saved: false }); commit();
@@ -479,7 +518,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const picsComing = () => { if (picBusy) toast('さし{絵|え}を {入|い}れている とちゅうです。おわってから、もう一度 おしてください。', 'info'); return picBusy; };
     const exportWork = async (d) => {
         if (picsComing()) return;
-        const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, { kind: 'work' }, { drafts: [d] });
+        const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, { kind: 'work' }, { drafts: [forTeacher(now.current.list, d, clientId)] });
         toast(lost ? `ファイルに しました。でも、さし{絵|え}が ${lost}まい 見つからず、{入|い}っていません。` : 'ファイルに しました。ダウンロードの フォルダーに あります。', lost ? 'error' : 'success');
     };
     const takeFiles = async (files) => {
@@ -501,29 +540,33 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
             // 先生に渡すために「提出」の印がついたファイルも、開いたら、つづきを書けるようにする
             const d = w.status === 'submitted' ? { ...w, status: w.returnedAt ? 'rework' : 'draft' } : w, mine = list.find(x => x.id === d.id);
             // 名前の無いファイルは、先生がクラスに配った「書き出し」。みんな同じ番号なので、この子の作品として、番号をつけ直す
-            const x = mine ? joinCopies(mine, d) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? { ...d, id: uuid(), class: d.class || from.class, name: from.name } : d;
+            let x = mine ? openCopy(mine, d, clientId) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? { ...d, id: uuid(), class: d.class || from.class, name: from.name } : d;
             if (x === mine && !mine.deletedAt) kept.push(d);        // この端末のもののほうが新しい（か、同じ）
             if (mine && !sameWork(x, mine, OWN_KEYS)) {
-                if (x.content !== mine.content) remember(mine.content, mine.id);
+                if (!sameWork(x, mine, SEEN_KEYS)) remember(mine.content, mine.id, wholeOf(mine));
                 undo.push(mine);
-                // 前の文は「前の文に もどす」に残るが、絵は残らない。この端末にしか無い絵があったら、もとの作品を、ごみ箱に入れておく
-                const have = new Set(picIdsOf(x));
-                if (picIdsOf(mine).some(id => !have.has(id))) { binned = true; list = [{ ...twinOf(mine), updatedTimestamp: mine.updatedTimestamp, deletedAt: Date.now() }, ...list]; }
+                const old = keepPics(mine, x);
+                if (old) { binned = true; list = [old, ...list]; }
             }
-            const next = { ...x, deletedAt: undefined };
+            // 先生が見たのは、返されたファイルのほうか、この端末で「完了」になっていたもの（それも、もうべつの端末のものだったら、前に控えてある）
+            const back = mine && x.elsewhere && penTime(d) > penTime(mine);
+            if (back || (mine && x.elsewhere && !mine.elsewhere)) rememberSeen(back ? d : mine, x.elsewhere);
+            x = meet(x);
+            const next = { ...x, deletedAt: undefined, fileFrom: w.clientId && w.clientId !== clientId ? w.clientId : x.fileFrom };
             list = upsert(list, next); done.push(next);
         }
         put({ list }); store();
         openWork(done[0]);
+        if (guest.state === 'on') for (const m of guest.greet()) guest.send(m);         // 開いた作品を持っていることを、つながっている先生の端末に知らせる（もう返してあるものが、届くように）
         if (kept.length === works.length) toast('この{端末|たんまつ}の {作品|さくひん}のほうが {新|あたら}しいか、同じでした。そのままに しました。', 'info', { label: 'べつの{作品|さくひん}で {開|ひら}く', run: () => { const w = kept[0]; copy(w); } });
         else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${binned ? 'この{端末|たんまつ}に あった ほうは、ごみ{箱|ばこ}に あります。' : undo.some(d => d.content !== list.find(x => x.id === d.id).content) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success',
-            works.length === 1 ? { label: 'もどす', run: () => revert(undo[0].id, () => write(undo[0].content, Object.fromEntries(OWN_KEYS.map(k => [k, undo[0][k]])))) } : undefined);
+            works.length === 1 ? { label: 'もどす', run: () => revert(undo[0].id, () => write(undo[0].content, Object.fromEntries([...OWN_KEYS, 'elsewhere', 'status'].map(k => [k, undo[0][k]])), true), true) } : undefined);
         else tell(works.length > 1 ? `${works.length}こ {読|よ}みこみました。` : '{読|よ}みこみました。');
     };
 
     /* ---- さし絵・本だな ---- */
-    /** この絵は、わたしの作品のものか。しまっておくのも、先生の端末に渡すのも、わたしの作品の絵だけ */
-    const isMine = (id) => [now.current.draft, ...now.current.list].some(d => (d.pics || NONE).some(p => p.pic === id));
+    /** この絵は、わたしの作品（前の文の控えも）のものか。しまっておくのも、先生の端末に渡すのも、わたしの作品の絵だけ */
+    const isMine = (id) => picIdsOf(now.current.draft, ...now.current.list, ...load(HISTORY_KEY, [])).includes(id);
     const mails = useRef(null);
     if (!mails.current) mails.current = new PicMail({
         send: m => guest.send(m), clear: () => lineClear(guest.conn), give: id => (isMine(id) ? PICS.get(id) : null),
@@ -540,16 +583,19 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     }, []); // eslint-disable-line
 
     /* ---- 先生とのやりとり ---- */
-    const takeReturn = (raw) => {
+    const takeReturn = (raw, late) => {
         // 前の版の先生の端末は、返した時刻を書かない。作品に残っているのは前の時刻なので、見ない（2 回めの返却が、もう見たものになってしまう）
         if (!raw || typeof raw !== 'object' || !str(raw.id)) return;
         const theirs = withReturnTime(admitDraft(guest.v < 2 ? { ...raw, returnedAt: undefined, teacherAt: undefined } : raw)), mine = now.current.draft.id === theirs.id ? now.current.draft : now.current.list.find(x => x.id === theirs.id);
-        const active = now.current.draft.id === theirs.id, d = fromTeacher(mine, theirs);
+        if (!isMyWork(now.current.list, mine, theirs, clientId)) return;
+        const active = now.current.draft.id === theirs.id, d = acceptReturn(mine, theirs, clientId, late);
+        // 先生が見たのが、この端末にあるものとちがっても、この端末の文と絵は、そのまま。先生が見たものは「前の文にもどす」に入れて、えらべるようにする
+        if (d.elsewhere) rememberSeen(theirs, d.elsewhere);
         const back = isReturned(d) && d.returnedAt !== (mine && mine.returnedAt);
         if (back) d.deletedAt = undefined;
         const more = parseCorrectionData(d.correction, '').items.length > parseCorrectionData(mine && mine.correction, '').items.length;
         put({ list: upsert(now.current.list, d), ...(active ? { draft: d } : {}) }); store();
-        PICS.missing(picIdsOf(d)).then(ids => mail.need(ids));       // べつの端末で書いた作品なら、絵はまだ無い
+        PICS.missing(picIdsOf(d, d.elsewhere ? theirs : null)).then(ids => mail.need(ids));       // べつの端末で書いた作品なら、絵はまだ無い
         const heard = (d.voices || NONE).length - ((mine && mine.voices) || NONE).length;
         if (d.returnedAt) guest.send({ type: 'got', id: d.id, at: theirs.returnedAt || 0 });
         if (back && active) { setPanel('marks'); setAt(0); read(d); toast(d.status === 'completed' ? '{先生|せんせい}が 見おわりました。「{完了|かんりょう}」です！' : '{先生|せんせい}から {返|かえ}ってきました。赤ペンを 見てみよう。', 'info'); }
@@ -563,11 +609,11 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
             // ごみ箱からも消した作品は、消した時刻を伝える（そのあとで先生がさわったものだけが、もどってくる）
             const info = shelf.gone(), teacherInfo = { ...info };
             for (const x of now.current.list) { teacherInfo[x.id] = teacherTime(x); info[x.id] = Math.max(x.updatedTimestamp || 0, teacherInfo[x.id]); }      // info … 前の版の先生の端末が、もう届いた返却かどうかを見るもの
-            return [{ type: 'sync_request', clientId, draftsInfo: info, teacherInfo }];
+            return [{ type: 'sync_request', clientId, draftsInfo: info, teacherInfo, works: holding(now.current.list, clientId) }];       // works … べつの端末で出した作品でも、返したものが、この端末に届くように
         },
         onMessage: (m) => {
             if (mail.receive(m) || lib.receive(m)) return;
-            if (m.type === 'return') takeReturn(m.data);
+            if (m.type === 'return') takeReturn(m.data, m.late === true);
             else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');
             else if (m.type === 'room') { setKlass(normalizeClassInfo(m)); if (m.hi) { if (waiting.current) waiting.current.again(); else sendLive(); } }
             else if (!waiting.current || waiting.current.id !== m.id) return;
@@ -586,7 +632,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     });
     /** 提出したものを送って、先生の端末の返事を待つ → とどかなかったわけ（とどいたら空） */
     const deliver = async (d) => {
-        const m = { type: 'submission', data: d };
+        const m = { type: 'submission', data: forTeacher(now.current.list, d, clientId) };
         // つないだばかりなら、先生の端末が返事をする版かどうか（room が届くか）を、少し待つ
         while (guest.v < 2 && guest.state === 'on' && Date.now() - guest.since < 1500) await new Promise(r => setTimeout(r, 50));
         if (!guest.send(m)) return 'silent';
@@ -604,7 +650,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     };
     const sendWork = async () => {
         commit();
-        const d = { ...now.current.draft, status: 'submitted', ...stampTime(), clientId, paper: paperOf(paper) };
+        const d = { ...now.current.draft, status: 'submitted', ...stampTime(now.current.draft), clientId, paper: paperOf(paper), elsewhere: undefined };
         busy.current = true; setSending(true); setPanel(null);
         const why = await deliver(d);
         busy.current = false; setSending(false);
@@ -613,7 +659,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         // 返事を待つあいだに赤ペンが届いていたら、それも残す。べつのタブで文が書きかわっていたら、そちらはまだ出していないので、「提出ずみ」にしない
         const active = now.current.draft.id === d.id, cur = (active ? now.current.draft : now.current.list.find(x => x.id === d.id)) || d;
         const same = sameWork(cur, d, OWN_KEYS);
-        if (same) { const done = { ...cur, status: 'submitted', clientId, paper: d.paper, updatedAt: d.updatedAt, updatedTimestamp: d.updatedTimestamp }; put({ list: upsert(now.current.list, done), ...(active ? { draft: done } : {}) }); store(); }
+        if (same) { const done = { ...cur, status: 'submitted', clientId, elsewhere: undefined, paper: d.paper, updatedAt: d.updatedAt, updatedTimestamp: d.updatedTimestamp }; put({ list: upsert(now.current.list, done), ...(active ? { draft: done } : {}) }); store(); }
         remember(d.content, d.id);
         if (!same) toast('おくっている あいだに、べつの ところで {書|か}きかわりました。もう一度「{提出|ていしゅつ}する」を おしてください。', 'info');
         else if (picLost.current) toast(`作文は とどきました。さし{絵|え}が ${picLost.current}まい まだなので、もう少し このまま つないでおいてください。`, 'info');
@@ -778,6 +824,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const tools = {
         marks: () => <Panel beside={flat} bare={small && !flat && deck.length > 0} label="{先生|せんせい}から" onClose={() => setPanel(null)}>
             <div className="space-y-2">
+                {draft.elsewhere && <Elsewhere d={draft} onOpen={sending ? null : () => { commit(); setOpen('history'); }} />}
                 {deck.length > 0 && <MarkCard marks={deck} at={at} onAt={setAt} text={shown.content} onDone={fixMark} onGo={goMark} locked={locked} />}
                 {!todo && (!cards.length || marks.length > cards.length) && <p className="px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-300 font-bold text-emerald-900 leading-loose">{furi(marks.length ? '赤ペンは ぜんぶ 見ました！' : '赤ペンは ありません')}</p>}
             </div>
@@ -824,7 +871,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                     {draft.status !== 'draft' && !small && (
                         <p className={`shrink-0 flex items-center gap-2 px-3 py-1.5 text-sm font-bold leading-loose kb-hide ${draft.status === 'submitted' ? 'bg-orange-50 text-orange-900' : draft.status === 'completed' ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-950'}`}>
                             <StatusChip draft={draft} />
-                            <span className="min-w-0">{furi(draft.status === 'submitted' ? '{先生|せんせい}が 見るのを まっています' : draft.status === 'completed' ? 'よく がんばりました！' : '赤ペンを 見て、{直|なお}そう')}</span>
+                            <span className="min-w-0">{furi(draft.status === 'submitted' ? '{先生|せんせい}が 見るのを まっています' : draft.status === 'completed' ? 'よく がんばりました！' : doneApart(draft) ? 'この{作品|さくひん}は、まだ {出|だ}していません' : '赤ペンを 見て、{直|なお}そう')}</span>
                         </p>
                     )}
                     {writing && !small && (
@@ -842,8 +889,8 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                             )}
                         </div>
                     )}
-                    <div role="group" aria-label="書くときの道具" className={`shrink-0 flex gap-1 px-2 py-1.5 border-b border-slate-200 ${small || flat ? 'kb-hide' : ''} ${!roomy && (making || (s.full && short)) ? 'hidden' : ''}`}>
-                        {(marks.length > 0 || draft.note || draft.stamp) && <Tool icon="bi-chat-left-text-fill" text="{先生|せんせい}から" badge={draft.status === 'completed' ? 0 : todo} on={panel === 'marks'} onClick={() => choose('marks')} />}
+                    <div role="group" aria-label="書くときの道具" className={`shrink-0 flex gap-[3px] px-2 py-1.5 border-b border-slate-200 ${small || flat ? 'kb-hide' : ''} ${!roomy && (making || (s.full && short)) ? 'hidden' : ''}`}>
+                        {(marks.length > 0 || draft.note || draft.stamp || draft.elsewhere) && <Tool icon="bi-chat-left-text-fill" text="{先生|せんせい}から" badge={draft.status === 'completed' ? 0 : todo} on={panel === 'marks'} onClick={() => choose('marks')} />}
                         <Tool icon="bi-list-ol" text="{組|く}み{立|た}て" on={panel === 'plan'} onClick={() => choose('plan')} />
                         <Tool icon="bi-chat-quote" text="ことば" on={panel === 'words'} onClick={() => choose('words')} />
                         <Tool icon="bi-search-heart" text="見なおす" on={panel === 'check'} onClick={() => choose('check')} />
@@ -885,8 +932,8 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                 onExport={() => { commit(); exportWork({ ...now.current.draft, status: 'submitted', clientId }); }} />
             <WorksModal isOpen={open === 'works'} onClose={() => setOpen(null)} list={list} currentId={draft.id} isNew={isNew} onOpen={openWork} onRead={d => { setOpen(null); lib.open('mine', d.id); }} onNew={startNew} onCopy={copy} onExport={exportWork} onTrash={trash}
                 onRestore={d => setList(d.id, { deletedAt: undefined })} onEmpty={emptyTrash} onFiles={takeFiles} />
-            <HistoryModal isOpen={open === 'history'} onClose={() => setOpen(null)} items={open === 'history' ? load(HISTORY_KEY, []).filter(x => x.id === draft.id && x.text !== draft.content) : NONE}
-                onPick={x => { remember(draft.content); moveCaret(x.text.length); write(x.text); setOpen(null); toast('{前|まえ}の文に もどしました', 'success', { label: '{取|と}り{消|け}す', run: () => step('back', 'fwd') }); }} />
+            <HistoryModal isOpen={open === 'history'} onClose={() => setOpen(null)} locked={locked} items={open === 'history' ? oldOnes(draft, locked) : NONE}
+                onPick={x => { setOpen(null); revert(draft.id, d => pickOld(d, x), x.seen); }} />
             <StudentSettings isOpen={open === 'settings'} onClose={() => setOpen(null)} settings={settings} onChange={v => setSettings({ ...settings, ...v })} byTeacher={!!klass.paper} install={install} />
             <InstallHelp install={install} />
             {open === 'library' && <LibraryWindow key={libFirst || 'any'} lib={lib} first={libFirst} linked={host.state === 'on' || host.state === 'again'} onConnect={() => setOpen('connect')} onClose={() => setOpen(null)} onFiles={takeFiles} />}

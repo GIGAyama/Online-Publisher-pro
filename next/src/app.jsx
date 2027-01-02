@@ -24,8 +24,13 @@
 /** このタブで先生用の画面を開いていたか。開き直したときに、もう一度パスワードを打たなくてよいように（3 時間まで） */
 const wasTeacher = () => Date.now() - Number(tabGet(MODE_KEY) || 0) < 3 * 3600000;
 
-/** 画面が動かなくなったときに、端末にしまってある作品を、そのままファイルにする（どちらの画面の「ファイルを開く」でも読める） */
-const rescue = (kind, name, ...keys) => savePack(`${name}_${today()}.json`, { kind }, { drafts: keys.flatMap(k => load(k, null) || []).filter(d => d && typeof d === 'object').map(normalizeDraft) });
+/** 画面が動かなくなったときに、端末にしまってある作品を、ファイルにする（どちらの画面の「ファイルを開く」でも読める）。
+ *  書きかけの控えは、もとの作品と 1 つにする。書いた時刻が同じなら、あとの鍵のほう（一覧に入れる前の、打ったばかりの文。時刻は、まだ前のまま） */
+const rescue = (kind, name, ...keys) => {
+    const all = new Map();
+    for (const d of keys.flatMap(k => load(k, null) || []).filter(x => x && typeof x === 'object').map(normalizeDraft)) all.set(d.id, all.has(d.id) ? joinCopies(d, all.get(d.id)) : d);
+    return savePack(`${name}_${today()}.json`, { kind }, { drafts: [...all.values()] });
+};
 
 function App() {
     const [linkCode, setLinkCode] = useState(takeRoomFromLink);
@@ -45,10 +50,10 @@ function App() {
     const toast = useCallback((message, type = 'success', act) => setToast(t => (message ? { id: ++toastId.current, message, type, act } : t && t.act ? null : t)), []);
     useEffect(() => { save(SETTINGS_KEY, settings); }, [settings]);
 
-    // もうどの作品にも使われていない絵を、落ちついたころに片づける
+    // もうどの作品にも、前の文の控えにも使われていない絵を、落ちついたころに片づける
     useEffect(() => {
         const t = setTimeout(async () => {
-            const works = [STUDENT_DB_KEY, TEACHER_DB_KEY].flatMap(k => { const l = load(k, []); return Array.isArray(l) ? l : []; }), kept = load(AUTOSAVE_KEY, null);
+            const works = [STUDENT_DB_KEY, TEACHER_DB_KEY, HISTORY_KEY].flatMap(k => { const l = load(k, []); return Array.isArray(l) ? l : []; }), kept = load(AUTOSAVE_KEY, null);
             try { const libs = await (await PICS.box).all('libs'); PICS.sweep(new Set(picIdsOf(...works, kept, ...libs.flatMap(x => x.books)))); } catch (e) { /* つぎに開いたときに、また ためす */ }
         }, 30000);
         return () => clearTimeout(t);

@@ -36,6 +36,18 @@ test('前の文の控えは、10 まで・同じ文は 1 つ・空は入れな�
   for (let i = 0; i < 20; i++) h = addHistory(h, { id: 'b' + i, at: i, text: 'あ'.repeat(10000) });
   assert.ok(h.reduce((n, x) => n + x.text.length, 0) <= 120000);
   assert.deepEqual(addHistory('こわれた', { id: 'a', at: 1, text: 'x' }).length, 1);
+  // 絵もいっしょに控えたものは、文が同じでも、絵がちがえば、べつのもの
+  const A = [{ id: 'p', pic: 'a'.repeat(64) }], B = [{ id: 'p', pic: 'b'.repeat(64) }], kinds = [undefined, [], A, B], again = (x) => x && JSON.parse(JSON.stringify(x)); let g = [];
+  for (let i = 0; i < 2; i++) for (const pics of kinds) g = addHistory(g, { id: 'a', at: i, text: '文', pics: again(pics) });
+  assert.deepEqual(g.map((x) => x.pics), [B, A, []]); assert.ok(g.every((x) => x.at === 1));      // 文だけの控えは、絵もいっしょの控えができたら、いらない
+  const whole = (o) => ({ id: 'a', at: 5, text: '文', title: '題', pics: [], book: null, ...o }); assert.equal([whole(), whole({ title: 'べつの題' }), whole({ book: { color: 'red', text: 'm' } }), whole({ at: 9 })].reduce(addHistory, []).length, 3);
+  assert.equal(addHistory([], { id: 'a', at: 1, text: '', pics: A }).length, 1);      // 絵だけの作品
+});
+
+test('先生が見た、べつの端末の作品は、書きつづけていても、いちばん新しい 1 つは消えない', () => {
+  let h = addHistory(addHistory([], { id: 'a', at: 1, text: '前に見たもの', elsewhere: true, pics: [] }), { id: 'a', at: 2, text: '先生が見たもの', elsewhere: true, pics: [] });
+  for (let i = 0; i < 30; i++) h = addHistory(h, { id: 'a', at: 10 + i, text: '文' + i });
+  assert.deepEqual(h.map((x) => x.text).slice(-2), ['文20', '先生が見たもの']); assert.equal(h.length, 11); assert.equal(h.filter((x) => x.elsewhere).length, 1);
 });
 
 test('何も書いていない紙は、作品として残さない', () => {

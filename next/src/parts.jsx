@@ -172,7 +172,7 @@ const Toast = ({ toast, onClose }) => {
                 <div key={toast.id} className={`pointer-events-auto flex items-center gap-3 pl-4 pr-2 py-1.5 rounded-2xl shadow-xl text-white font-bold max-w-[34rem] animate-toast ${toast.type === 'error' ? 'bg-rose-700' : toast.type === 'info' ? 'bg-blue-800' : 'bg-slate-800'}`}>
                     <i className={`bi ${toast.type === 'error' ? 'bi-exclamation-triangle-fill' : toast.type === 'info' ? 'bi-info-circle-fill' : 'bi-check-circle-fill text-emerald-300'} text-lg shrink-0`} aria-hidden="true"></i>
                     <span className="min-w-0 py-1.5 leading-relaxed">{furi(toast.message)}</span>
-                    {toast.act && <button type="button" onClick={() => { toast.act.run(); onClose(); }} className="shrink-0 min-h-[48px] px-3 rounded-xl bg-white text-slate-900 font-bold">{furi(toast.act.label)}</button>}
+                    {toast.act && <button type="button" onClick={() => { const { act } = toast; onClose(); act.run(); }} className="shrink-0 min-h-[48px] px-3 rounded-xl bg-white text-slate-900 font-bold">{furi(toast.act.label)}</button>}
                     <button type="button" onClick={onClose} aria-label="お知らせを閉じる" className="shrink-0 w-12 h-12 rounded-xl text-white hover:bg-white/20"><i className="bi bi-x-lg" aria-hidden="true"></i></button>
                 </div>
             )}
