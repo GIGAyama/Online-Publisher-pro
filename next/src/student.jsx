@@ -65,7 +65,7 @@ const PlanPanel = ({ memo, onChange, onInsert, locked }) => (
         {PLAN_PARTS.map(([k, name, hint]) => (
             <div key={k} className="flex gap-2 items-start">
                 <label className="flex-1 min-w-0 font-bold text-slate-800">{furi(name)}
-                    <textarea rows={2} readOnly={locked} value={memo[k]} onChange={e => onChange({ ...memo, [k]: e.target.value })} placeholder={plainText(hint)} className="field block leading-relaxed resize-y" />
+                    <textarea rows={2} readOnly={locked} maxLength={2000} value={memo[k]} onChange={e => onChange({ ...memo, [k]: e.target.value })} placeholder={plainText(hint)} className="field block leading-relaxed resize-y" />
                 </label>
                 {!locked && memo[k].trim() && <Btn tone="soft" icon="bi-arrow-down" label={`「${plainText(name)}」のメモを、作文に入れる`} onClick={() => onInsert(memo[k].trim())} className="mt-7" />}
             </div>
@@ -92,7 +92,7 @@ const WordPanel = ({ onInsert, locked }) => {
 };
 
 /** 自分で見なおす。たしかめることに印をつけながら、手がかりを 1 つずつ見る */
-const CheckPanel = ({ draft, hints, state, at, onAt, onGo, onSkip, onCheck, band, locked }) => (
+const CheckPanel = ({ draft, checks, hints, state, at, onAt, onGo, onSkip, onCheck, band, locked }) => (
     <div className="space-y-3">
         {state === 'fail' ? <p role="alert" className="font-bold text-rose-800">{furi('{調|しら}べる{部品|ぶひん}を {読|よ}みこめませんでした。ネットに つないで、もう一度 ためしてください。')}</p>
             : state !== 'ready' ? <p className="text-slate-700">{furi('{調|しら}べています…')}</p>
@@ -103,7 +103,7 @@ const CheckPanel = ({ draft, hints, state, at, onAt, onGo, onSkip, onCheck, band
             <legend className="font-bold text-slate-800">{furi('{自分|じぶん}で たしかめよう')}</legend>
             {CHECKLIST[band].map(([id, text]) => (
                 <label key={id} className="flex items-center gap-3 min-h-[48px] cursor-pointer text-slate-800">
-                    <input type="checkbox" disabled={locked} checked={draft.checks.includes(id)} onChange={e => onCheck(id, e.target.checked)} className="w-6 h-6 accent-emerald-700 shrink-0" />
+                    <input type="checkbox" disabled={locked} checked={checks.includes(id)} onChange={e => onCheck(id, e.target.checked)} className="w-6 h-6 accent-emerald-700 shrink-0" />
                     <span className="leading-loose">{furi(text)}</span>
                 </label>
             ))}
@@ -164,12 +164,13 @@ const PIC_SIZE_NAMES = [['s', '小さい'], ['m', 'ふつう'], ['l', '大きい
 const PIC_SHAPE_NAMES = { rectangle: 'しかく', rounded: 'かどまる', circle: 'まる', blob: 'ふわふわ', rhombus: 'ひしがた', star: 'ほしがた', octagon: 'はっかくけい', ticket: 'チケット' };
 const BOOK_TEXT_NAMES = [['s', '小さい'], ['m', 'ふつう'], ['l', '大きい']];
 const pageName = (no) => (no === 1 ? '表紙' : `${no}ページ`);
-/** さし絵を入れる・うごかす・形をかえる。book … 組んだ本（makeBook）   on … えらんでいる さし絵の番号 */
+/** さし絵を入れる・うごかす・形をかえる。book … 組んだ本（makeBook）   on … えらんでいる さし絵の番号
+ *  ⚠️ draft には、打ったばかりの作品を渡すこと。おくらせたもの（useDeferredValue）を渡すと、入力の欄が 1 つ前の字にもどされて、日本語の変換とぶつかり、字が重なる。book は、1 つ前の形のことがある */
 const BookPanel = ({ draft, book, on, onPick, onFiles, onPics, onBook, busy, lasting, locked }) => {
     const pics = draft.pics || NONE, look = bookOf(draft), p = pics.find(x => x.id === on), file = useRef(null), room = PIC_MAX - pics.length;
-    const set = (patch) => onPics(pics.map(x => (x.id === on ? { ...x, ...patch } : x)));
-    const page = p ? book.placed[p.id] : 0, last = book.pages[book.pages.length - 2], alone = p && last.no === page && last.pics.length === 1 && !last.lines.length;     // alone … 文のあとの、絵だけのページ（これより後ろは無い）
-    const drop = () => { onPics(pics.filter(x => x.id !== on)); onPick(null); };
+    const set = (patch) => onPics(list => list.map(x => (x.id === on ? { ...x, ...patch } : x))), where = (x) => book.placed[x.id] || x.page;
+    const page = p ? where(p) : 0, last = book.pages[book.pages.length - 2], alone = p && last.no === page && last.pics.length === 1 && !last.lines.length;     // alone … 文のあとの、絵だけのページ（これより後ろは無い）
+    const drop = () => { onPics(list => list.filter(x => x.id !== on)); onPick(null); };
     return (
         <div className="space-y-2.5">
             <input ref={file} type="file" accept="image/*" multiple hidden onChange={e => { const list = Array.from(e.target.files); e.target.value = ''; if (list.length) onFiles(list); }} />
@@ -178,8 +179,8 @@ const BookPanel = ({ draft, book, on, onPick, onFiles, onPics, onBook, busy, las
             {pics.length > 0 && <ul aria-label="さし絵" className="flex gap-2 overflow-x-auto p-1 -mx-1">
                 {!locked && <li className="shrink-0"><button type="button" aria-label={room > 0 ? 'さし絵を 入れる' : 'さし絵は いっぱいです'} disabled={busy || room <= 0} onClick={() => file.current.click()} className="flex flex-col items-center justify-center w-[72px] h-full min-h-[82px] rounded-xl bg-orange-700 text-white disabled:bg-slate-200 disabled:text-slate-600">
                     <i className={`bi text-2xl ${busy ? 'bi-arrow-repeat animate-spin' : 'bi-plus-lg'}`} aria-hidden="true"></i><span className="text-xs font-bold whitespace-nowrap">{room > 0 ? `あと ${room}まい` : 'いっぱい'}</span></button></li>}
-                {pics.map(x => <li key={x.id} className="shrink-0"><button type="button" aria-pressed={x.id === on} aria-label={`${pageName(book.placed[x.id])}の さし絵${x.words ? `「${x.words}」` : ''}を えらぶ`} onClick={() => onPick(x.id === on ? null : x.id)} className={`block w-[72px] p-1 rounded-xl border-2 ${x.id === on ? 'border-orange-700 bg-orange-50' : 'border-slate-300 bg-white'}`}>
-                    <Pic p={x} small style={{ height: 52, width: '100%' }} /><span className="block mt-0.5 text-xs font-bold text-slate-800">{pageName(book.placed[x.id])}</span></button></li>)}
+                {pics.map(x => <li key={x.id} className="shrink-0"><button type="button" aria-pressed={x.id === on} aria-label={`${pageName(where(x))}の さし絵${x.words ? `「${x.words}」` : ''}を えらぶ`} onClick={() => onPick(x.id === on ? null : x.id)} className={`block w-[72px] p-1 rounded-xl border-2 ${x.id === on ? 'border-orange-700 bg-orange-50' : 'border-slate-300 bg-white'}`}>
+                    <Pic p={x} small style={{ height: 52, width: '100%' }} /><span className="block mt-0.5 text-xs font-bold text-slate-800">{pageName(where(x))}</span></button></li>)}
             </ul>}
             {p ? <div className="p-2.5 rounded-xl border-2 border-orange-700 bg-white space-y-2">
                 <div className="flex items-center gap-1.5" role="group" aria-label="さし絵のページ">
@@ -380,20 +381,21 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     };
     const edit = (patch) => {
         const d = now.current.draft;
-        if (isLocked(d) || sending) return;
+        if (isLocked(d) || busy.current) return;
         put({ draft: { ...d, ...patch }, saved: false });
         keepDraft();
         dirtyAt.current = dirtyAt.current || Date.now();
         clearTimeout(timer.current);
         timer.current = setTimeout(commit, Math.min(600, Math.max(0, dirtyAt.current + 4000 - Date.now())));   // 打ちつづけていても、4 秒に 1 回は送る
     };
-    const write = (content) => {
-        const before = now.current.draft.content, p = past.current, t = Date.now(), last = p.back[p.back.length - 1];
+    /** more … 文といっしょに変えるもの */
+    const write = (text, more) => {
+        const content = capText(text), before = now.current.draft.content, p = past.current, t = Date.now(), last = p.back[p.back.length - 1];
         // もどす の 1 歩分。1 字ずつではなく、手が止まったところか、20 字くらいまとめて
         if (last === undefined || t - p.at > 1200 || Math.abs(before.length - last.length) >= 20 || before.length - content.length >= 10) { if (last !== before) p.back.push(before); if (p.back.length > 200) p.back.shift(); }
         p.at = t; p.fwd = [];
         if (before.length - content.length >= 30) remember(before);
-        edit({ content });
+        edit({ content, ...more });
     };
     /** もどす（from が back）・やり直す（from が fwd） */
     const step = (from, to) => {
@@ -444,8 +446,21 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         toast('{新|あたら}しい {用紙|ようし}です。さっきの {作品|さくひん}は「{作品|さくひん}」に あります。', 'success', { label: 'もどる', run: () => { const d = now.current.list.find(x => x.id === from.id); if (d) openWork(d); } });
         setTimeout(() => titleBox.current && titleBox.current.focus(), 50);
     };
+    /** 知らせの「もどす」。その作品 id を開いていなければ、開いてから、もどす（おすまでのあいだに、べつの作品を開いていることがある） */
+    const revert = (id, run) => {
+        if (now.current.draft.id !== id) { const d = now.current.list.find(x => x.id === id && !x.deletedAt); if (!d) return; openWork(d); }
+        if (isLocked(now.current.draft) || busy.current) toast('いまは {直|なお}せないので、もどせませんでした', 'info'); else run(now.current.draft);
+    };
+    /** 作品 id を変える（開いていなくても）→ 変えられたか。make(作品) … 変えるところ。null なら変えない */
+    const alter = (id, make) => {
+        const mine = now.current.draft.id === id, d = mine ? now.current.draft : now.current.list.find(x => x.id === id && !x.deletedAt), patch = d && !isLocked(d) && !(mine && busy.current) && make(d);
+        if (!patch) return false;
+        if (mine) edit(patch); else { put({ list: upsert(now.current.list, { ...d, ...patch, ...stampTime() }) }); store(); }
+        return true;
+    };
+    const twinOf = (d) => normalizeDraft({ id: uuid(), title: d.title, class: d.class, name: d.name, content: d.content, memo: d.memo, pics: d.pics, book: d.book });
     const copy = (d) => {
-        const c = normalizeDraft({ id: uuid(), title: d.title, class: d.class, name: d.name, content: d.content, memo: d.memo, pics: d.pics, book: d.book });
+        const c = twinOf(d);
         show(c); put({ saved: false }); commit();
         toast('コピーしました。{新|あたら}しい {作品|さくひん}として {書|か}けます。');
     };
@@ -460,7 +475,10 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         if (!await ask({ title: 'ごみ{箱|ばこ}を からに しますか？', text: '{中|なか}の {作品|さくひん}は、もう もどせません。', yes: 'からに する', tone: 'red' })) return;
         put({ list: now.current.list.filter(d => !d.deletedAt) }); store();
     };
+    /** さし絵を入れている とちゅうか。とちゅうなら知らせる（いま出すと、入れている絵が ぬけてしまう） */
+    const picsComing = () => { if (picBusy) toast('さし{絵|え}を {入|い}れている とちゅうです。おわってから、もう一度 おしてください。', 'info'); return picBusy; };
     const exportWork = async (d) => {
+        if (picsComing()) return;
         const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, { kind: 'work' }, { drafts: [d] });
         toast(lost ? `ファイルに しました。でも、さし{絵|え}が ${lost}まい 見つからず、{入|い}っていません。` : 'ファイルに しました。ダウンロードの フォルダーに あります。', lost ? 'error' : 'success');
     };
@@ -474,25 +492,32 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         if (how.includes('ok')) { openLibrary('libs'); tell('{学級文庫|がっきゅうぶんこ}を {入|い}れました。ネットが なくても {読|よ}めます。'); }
         else if (how.includes('full')) toast('この{端末|たんまつ}が いっぱいで、{学級文庫|がっきゅうぶんこ}を しまえませんでした', 'error');
         if (how.some(x => x !== 'none') && packs.length === shelfs.length) return;
-        const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(normalizeDraft(d)));
+        const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(admitDraft(d)));
         if (!works.length) { toast('この ファイルは {開|ひら}けませんでした', 'error'); return; }
         commit();
         const from = now.current.draft, done = [], kept = [], undo = [];
-        let list = now.current.list;
+        let list = now.current.list, binned = false;
         for (const w of works) {
             // 先生に渡すために「提出」の印がついたファイルも、開いたら、つづきを書けるようにする
             const d = w.status === 'submitted' ? { ...w, status: w.returnedAt ? 'rework' : 'draft' } : w, mine = list.find(x => x.id === d.id);
             // 名前の無いファイルは、先生がクラスに配った「書き出し」。みんな同じ番号なので、この子の作品として、番号をつけ直す
             const x = mine ? joinCopies(mine, d) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? { ...d, id: uuid(), class: d.class || from.class, name: from.name } : d;
             if (x === mine && !mine.deletedAt) kept.push(d);        // この端末のもののほうが新しい（か、同じ）
-            if (mine && x.content !== mine.content) { remember(mine.content, mine.id); undo.push(mine); }
+            if (mine && !sameWork(x, mine, OWN_KEYS)) {
+                if (x.content !== mine.content) remember(mine.content, mine.id);
+                undo.push(mine);
+                // 前の文は「前の文に もどす」に残るが、絵は残らない。この端末にしか無い絵があったら、もとの作品を、ごみ箱に入れておく
+                const have = new Set(picIdsOf(x));
+                if (picIdsOf(mine).some(id => !have.has(id))) { binned = true; list = [{ ...twinOf(mine), updatedTimestamp: mine.updatedTimestamp, deletedAt: Date.now() }, ...list]; }
+            }
             const next = { ...x, deletedAt: undefined };
             list = upsert(list, next); done.push(next);
         }
         put({ list }); store();
         openWork(done[0]);
         if (kept.length === works.length) toast('この{端末|たんまつ}の {作品|さくひん}のほうが {新|あたら}しいか、同じでした。そのままに しました。', 'info', { label: 'べつの{作品|さくひん}で {開|ひら}く', run: () => { const w = kept[0]; copy(w); } });
-        else if (undo.length) tell('ファイルの 文に しました。この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。', 'success', works.length === 1 ? { label: 'もどす', run: () => { write(undo[0].content); } } : undefined);
+        else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${binned ? 'この{端末|たんまつ}に あった ほうは、ごみ{箱|ばこ}に あります。' : undo.some(d => d.content !== list.find(x => x.id === d.id).content) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success',
+            works.length === 1 ? { label: 'もどす', run: () => revert(undo[0].id, () => write(undo[0].content, Object.fromEntries(OWN_KEYS.map(k => [k, undo[0][k]])))) } : undefined);
         else tell(works.length > 1 ? `${works.length}こ {読|よ}みこみました。` : '{読|よ}みこみました。');
     };
 
@@ -517,7 +542,8 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     /* ---- 先生とのやりとり ---- */
     const takeReturn = (raw) => {
         // 前の版の先生の端末は、返した時刻を書かない。作品に残っているのは前の時刻なので、見ない（2 回めの返却が、もう見たものになってしまう）
-        const theirs = withReturnTime(normalizeDraft(guest.v < 2 ? { ...raw, returnedAt: undefined, teacherAt: undefined } : raw)), mine = now.current.draft.id === theirs.id ? now.current.draft : now.current.list.find(x => x.id === theirs.id);
+        if (!raw || typeof raw !== 'object' || !str(raw.id)) return;
+        const theirs = withReturnTime(admitDraft(guest.v < 2 ? { ...raw, returnedAt: undefined, teacherAt: undefined } : raw)), mine = now.current.draft.id === theirs.id ? now.current.draft : now.current.list.find(x => x.id === theirs.id);
         const active = now.current.draft.id === theirs.id, d = fromTeacher(mine, theirs);
         const back = isReturned(d) && d.returnedAt !== (mine && mine.returnedAt);
         if (back) d.deletedAt = undefined;
@@ -542,6 +568,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         onMessage: (m) => {
             if (mail.receive(m) || lib.receive(m)) return;
             if (m.type === 'return') takeReturn(m.data);
+            else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');
             else if (m.type === 'room') { setKlass(normalizeClassInfo(m)); if (m.hi) { if (waiting.current) waiting.current.again(); else sendLive(); } }
             else if (!waiting.current || waiting.current.id !== m.id) return;
             else if (m.type === 'part') waiting.current.more(Math.max(0, Number(m.left) || 0));       // 文は とどいた。絵を、じゅんばんに とりに来ている
@@ -585,12 +612,15 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         if (why) { guest.nudge(); toast('{先生|せんせい}から {返事|へんじ}が ありません。少し まってから、もう一度「{提出|ていしゅつ}する」を おしてください。', 'error'); return; }
         // 返事を待つあいだに赤ペンが届いていたら、それも残す。べつのタブで文が書きかわっていたら、そちらはまだ出していないので、「提出ずみ」にしない
         const active = now.current.draft.id === d.id, cur = (active ? now.current.draft : now.current.list.find(x => x.id === d.id)) || d;
-        if (cur.content === d.content) { const done = { ...cur, status: 'submitted', clientId, paper: d.paper, updatedAt: d.updatedAt, updatedTimestamp: d.updatedTimestamp }; put({ list: upsert(now.current.list, done), ...(active ? { draft: done } : {}) }); store(); }
+        const same = sameWork(cur, d, OWN_KEYS);
+        if (same) { const done = { ...cur, status: 'submitted', clientId, paper: d.paper, updatedAt: d.updatedAt, updatedTimestamp: d.updatedTimestamp }; put({ list: upsert(now.current.list, done), ...(active ? { draft: done } : {}) }); store(); }
         remember(d.content, d.id);
-        if (picLost.current) toast(`作文は とどきました。さし{絵|え}が ${picLost.current}まい まだなので、もう少し このまま つないでおいてください。`, 'info');
+        if (!same) toast('おくっている あいだに、べつの ところで {書|か}きかわりました。もう一度「{提出|ていしゅつ}する」を おしてください。', 'info');
+        else if (picLost.current) toast(`作文は とどきました。さし{絵|え}が ${picLost.current}まい まだなので、もう少し このまま つないでおいてください。`, 'info');
         else toast('{先生|せんせい}に とどきました！');
     };
     const submit = async () => {
+        if (picsComing()) return;
         commit();
         const d = now.current.draft;
         if (!d.name.trim()) { setPanel(null); setWho(true); setTab('write'); setTimeout(() => nameBox.current && nameBox.current.focus(), 50); toast('{名前|なまえ}を {書|か}いてから {提出|ていしゅつ}しよう', 'error'); return; }
@@ -624,9 +654,9 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const seen = panel === 'check' ? hints : deck, card = panel === 'check' || panel === 'marks' ? seen[Math.min(at, seen.length - 1)] : null;
     const lit = card && card.kind !== 'note' ? card : null;       // 原稿用紙の上で、色をつけて見せるもの
     const fixMark = (m) => {
-        const mark = (done) => { const d = now.current.draft, pc = parseCorrectionData(d.correction, d.content); edit({ correction: JSON.stringify({ baseText: pc.baseText, items: pc.items.map(x => (x.id === m.id ? { ...x, status: done ? 'resolved' : 'active' } : x)) }) }); };
+        const { id } = now.current.draft, mark = (done) => { const d = now.current.draft, pc = parseCorrectionData(d.correction, d.content); edit({ correction: JSON.stringify({ baseText: pc.baseText, items: pc.items.map(x => (x.id === m.id ? { ...x, status: done ? 'resolved' : 'active' } : x)) }) }); };
         mark(true);
-        toast(todo > 1 ? '「なおした」に しました' : 'ぜんぶ 見ました！ もう一度 {提出|ていしゅつ}しましょう。', 'success', { label: 'もどす', run: () => mark(false) });
+        toast(todo > 1 ? '「なおした」に しました' : 'ぜんぶ 見ました！ もう一度 {提出|ていしゅつ}しましょう。', 'success', { label: 'もどす', run: () => revert(id, () => mark(false)) });
     };
     const goMark = (m) => { setTab('write'); moveCaret(m.start, m.end, true); };
     const twice = useTwice();
@@ -637,30 +667,38 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     /** さし絵を、本に入れる。はじめの 1 まいは表紙に。つぎからは、いま見ているページ（もう絵があれば、まだ絵の無い、はじめのページ） */
     const addPics = async (files) => {
         const id = now.current.draft.id, free = PIC_MAX - (now.current.draft.pics || NONE).length;
-        let bad = 0, full = false, first = null;
+        let bad = 0, late = 0, full = false, first = null;
         setPicBusy(true);
         for (const f of files.slice(0, free)) {
             let r;
             try { r = await shrinkPic(f); } catch (e) { bad++; continue; }
             if (!await PICS.add(r)) { full = true; break; }
-            const d = now.current.draft;
-            if (d.id !== id || isLocked(d)) break;        // 絵を小さくしているあいだに、べつの作品を開いた
-            const pics = d.pics || NONE, b = makeBook(d), text = b.pages.filter(p => p.kind === 'text'), here = b.pages[bookAt], free1 = !pics.some(p => p.page === 1);
-            const page = free1 ? 1 : here && here.kind === 'text' && !here.pics.length ? here.no : (text.find(p => !p.pics.length) || { no: text.length + 2 }).no, one = { id: uuid(), pic: r.id, page, size: 'm', shape: 'rectangle', words: '', w: r.w, h: r.h };
-            edit({ pics: [...pics, one] });
-            first = first || one.id;
+            // 絵を小さくしているあいだに、べつの作品を開いていても、えらんだときの作品に入れる
+            const one = { id: uuid(), pic: r.id, page: 1, size: 'm', shape: 'rectangle', words: '', w: r.w, h: r.h };
+            const added = alter(id, d => {
+                const pics = d.pics || NONE, b = makeBook(d), text = b.pages.filter(p => p.kind === 'text'), here = now.current.draft.id === id && b.pages[bookAt];
+                const page = !pics.some(p => p.page === 1) ? 1 : here && here.kind === 'text' && !here.pics.length ? here.no : (text.find(p => !p.pics.length) || { no: text.length + 2 }).no;
+                return pics.length < PIC_MAX ? { pics: [...pics, { ...one, page }] } : null;
+            });
+            if (added) first = first || one.id; else late++;
         }
         setPicBusy(false);
-        if (first) setPicOn(first);
+        if (first && now.current.draft.id === id) setPicOn(first);
         if (!/firefox/i.test(navigator.userAgent) && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});      // 端末の空きが減っても、ブラウザが絵を片づけないように、たのんでおく（Firefox は、たずねる窓が出るので、たのまない）
         if (full) toast('この{端末|たんまつ}が いっぱいで、{絵|え}を しまえませんでした。いらない {作品|さくひん}を へらしてください。', 'error');
+        else if (late) toast(`さし{絵|え}が ${late}まい {入|はい}りませんでした。もう一度 えらんでください。`, 'error');
         else if (bad) toast(`${bad}まいは、{開|ひら}けない {絵|え}でした。べつの {絵|え}で ためしてください。`, 'error');
         else if (files.length > free) toast(`さし{絵|え}は、1つの {作品|さくひん}に ${PIC_MAX}まいまでです`, 'info');
     };
-    const setPics = (pics) => {
-        const before = now.current.draft.pics || NONE, gone = before.length > pics.length;
-        edit({ pics: pics.length ? pics : undefined });
-        if (gone) toast('さし{絵|え}を けしました', 'success', { label: 'もどす', run: () => edit({ pics: before }) });
+    /** さし絵を変える。make … いまの さし絵 → 新しい さし絵 */
+    const setPics = (make) => {
+        const { id, pics = NONE } = now.current.draft, next = make(pics), gone = pics.find(p => !next.some(x => x.id === p.id)), place = pics.indexOf(gone);
+        edit({ pics: next.length ? next : undefined });
+        // もどすのは、けした 1 まいだけ（そのあとで入れた絵や、打った せつめいは、そのまま）
+        if (gone) toast('さし{絵|え}を けしました', 'success', { label: 'もどす', run: () => revert(id, d => {
+            const rest = (d.pics || NONE).filter(p => p.id !== gone.id);
+            if (rest.length >= PIC_MAX) toast(`さし{絵|え}は、1つの {作品|さくひん}に ${PIC_MAX}まいまでです`, 'info'); else edit({ pics: [...rest.slice(0, place), gone, ...rest.slice(place)] });
+        }) });
     };
     // えらんだ絵のページを、本のほうでも開く
     const picPage = picOn ? book.placed[picOn] : 0;
@@ -746,9 +784,9 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         </Panel>,
         plan: () => <Panel beside={flat} label="{組|く}み{立|た}てメモ" onClose={() => setPanel(null)}><PlanPanel memo={draft.memo || { a: '', b: '', c: '' }} onChange={memo => edit({ memo })} onInsert={insert} locked={locked} /></Panel>,
         words: () => <Panel beside={flat} label="ことばを さがす" onClose={() => setPanel(null)}><WordPanel onInsert={insert} locked={locked} /></Panel>,
-        check: () => <Panel beside={flat} label="{自分|じぶん}で 見なおす" onClose={() => setPanel(null)}><CheckPanel draft={shown} hints={hints} state={rules.state} at={at} onAt={setAt} onGo={goMark} band={band} locked={locked}
+        check: () => <Panel beside={flat} label="{自分|じぶん}で 見なおす" onClose={() => setPanel(null)}><CheckPanel draft={shown} checks={draft.checks} hints={hints} state={rules.state} at={at} onAt={setAt} onGo={goMark} band={band} locked={locked}
             onSkip={m => setSkipped(x => [...x, m.comment + shown.content.slice(m.start, m.end)])} onCheck={(id, on) => edit({ checks: on ? [...draft.checks, id] : draft.checks.filter(x => x !== id) })} /></Panel>,
-        book: () => <Panel fill={wide} half={!wide} label="{本|ほん}づくり" onClose={() => { setPanel(null); setPicOn(null); }}><BookPanel draft={shown} book={book} on={picOn} onPick={setPicOn} onFiles={addPics} onPics={setPics} onBook={b => edit({ book: normalizeBook(b) || undefined })} busy={picBusy} lasting={lasting} locked={locked} /></Panel>,
+        book: () => <Panel fill={wide} half={!wide} label="{本|ほん}づくり" onClose={() => { setPanel(null); setPicOn(null); }}><BookPanel draft={draft} book={book} on={picOn} onPick={setPicOn} onFiles={addPics} onPics={setPics} onBook={b => edit({ book: normalizeBook(b) || undefined })} busy={picBusy} lasting={lasting} locked={locked} /></Panel>,
         read: () => <Panel beside={flat} label="{読|よ}みかえす" onClose={() => setPanel(null)}><ReadPanel content={shown.content} tapped={tapped} rate={settings.voiceRate} onRate={voiceRate => setSettings({ ...settings, voiceRate })} onSpot={setSpot} /></Panel>,
     };
     const tool = panel && <React.Fragment key={panel}>{tools[panel]()}</React.Fragment>;
@@ -792,13 +830,13 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                     {writing && !small && (
                         <div className="shrink-0 px-3 pt-2 flex flex-wrap gap-2 kb-hide">
                             <div className={`flex-[1_1_200px] min-w-0 flex gap-2 ${flat && who ? 'hidden' : ''}`}>
-                                <input ref={titleBox} type="text" readOnly={locked} value={draft.title} onChange={e => edit({ title: e.target.value })} aria-label="題名" placeholder="だいめい" autoComplete="off" className="field font-bold text-lg flex-1 min-w-0" />
+                                <input ref={titleBox} type="text" readOnly={locked} maxLength={200} value={draft.title} onChange={e => edit({ title: e.target.value })} aria-label="題名" placeholder="だいめい" autoComplete="off" className="field font-bold text-lg flex-1 min-w-0" />
                                 {fold && !who && <Btn icon="bi-person-fill" onClick={() => setWho(true)} className={`max-w-[42%] text-sm ${draft.name ? '' : '!border-rose-400 !text-rose-800'}`}><span className="block truncate">{draft.name || furi('{名前|なまえ}')}</span></Btn>}
                             </div>
                             {(!fold || who) && (
                                 <div className="flex-[1_1_230px] flex gap-2">
-                                    <input type="text" readOnly={locked} value={draft.class} onChange={e => edit({ class: e.target.value })} aria-label="学年・組" placeholder="3年1組" autoComplete="off" className="field !w-[40%]" />
-                                    <input ref={nameBox} type="text" readOnly={locked} value={draft.name} onChange={e => edit({ name: e.target.value })} aria-label="名前" placeholder="なまえ" autoComplete="off" className="field flex-1 min-w-0" />
+                                    <input type="text" readOnly={locked} maxLength={60} value={draft.class} onChange={e => edit({ class: e.target.value })} aria-label="学年・組" placeholder="3年1組" autoComplete="off" className="field !w-[40%]" />
+                                    <input ref={nameBox} type="text" readOnly={locked} maxLength={60} value={draft.name} onChange={e => edit({ name: e.target.value })} aria-label="名前" placeholder="なまえ" autoComplete="off" className="field flex-1 min-w-0" />
                                     {fold && <Btn onClick={() => setWho(false)}>OK</Btn>}
                                 </div>
                             )}

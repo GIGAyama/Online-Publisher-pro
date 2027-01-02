@@ -10,8 +10,7 @@ const openPacks = async (files) => {
     for (const f of files) {
         let full = false;
         const keep = async ({ id, data }) => {
-            const mime = data.byteLength <= PIC_BYTES ? mimeOf(data) : '';
-            if (isPicId(id) && mime && await markOf(data) === id && !await PICS.add({ id, mime, data })) full = true;
+            if (isPicId(id) && isOurPic(data) && await markOf(data) === id && !await PICS.add({ id, mime: 'image/jpeg', data })) full = true;
         };
         const pack = await readPack(f, keep).catch(() => null), pics = pack ? picIdsOf(...[...pack.drafts, ...pack.books].map(d => ({ pics: normalizePics(d.pics) }))) : [];
         out.push({ name: f.name, pack, full, lost: full ? 0 : (await PICS.missing(pics)).length });

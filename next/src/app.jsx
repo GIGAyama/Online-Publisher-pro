@@ -24,6 +24,9 @@
 /** このタブで先生用の画面を開いていたか。開き直したときに、もう一度パスワードを打たなくてよいように（3 時間まで） */
 const wasTeacher = () => Date.now() - Number(tabGet(MODE_KEY) || 0) < 3 * 3600000;
 
+/** 画面が動かなくなったときに、端末にしまってある作品を、そのままファイルにする（どちらの画面の「ファイルを開く」でも読める） */
+const rescue = (kind, name, ...keys) => savePack(`${name}_${today()}.json`, { kind }, { drafts: keys.flatMap(k => load(k, null) || []).filter(d => d && typeof d === 'object').map(normalizeDraft) });
+
 function App() {
     const [linkCode, setLinkCode] = useState(takeRoomFromLink);
     const [mode, setMode] = useState(() => (!linkCode && wasTeacher() ? 'teacher' : 'student'));
@@ -101,8 +104,8 @@ function App() {
     return (
         <div className="h-full flex flex-col bg-slate-100 text-slate-800 font-sans">
             <UpdateBanner />
-            <StudentApp {...shared} hidden={mode !== 'student'} goTeacher={goTeacher} clientId={clientId} linkCode={linkCode} onLinkUsed={() => setLinkCode('')} />
-            {teacherOn && <TeacherApp {...shared} hidden={mode !== 'teacher'} goStudent={goStudent} />}
+            <Guard instead={mode === 'student' && <Broken kid keep={() => rescue('work', 'わたしの作品', STUDENT_DB_KEY, AUTOSAVE_KEY)} />}><StudentApp {...shared} hidden={mode !== 'student'} goTeacher={goTeacher} clientId={clientId} linkCode={linkCode} onLinkUsed={() => setLinkCode('')} /></Guard>
+            {teacherOn && <Guard instead={mode === 'teacher' && <Broken keep={() => rescue('backup', '出版社Pro_控え', TEACHER_DB_KEY)} />}><TeacherApp {...shared} hidden={mode !== 'teacher'} goStudent={goStudent} /></Guard>}
 
             {/* ⚠️ 1 行に収める（flex-nowrap と min-w-0 の 2 つが要る）。ここが太ると、そのぶん原稿用紙のマス目が狭くなる */}
             <footer className="app-footer kb-hide shrink-0 w-full flex flex-nowrap items-center justify-center gap-1 bg-white border-t border-slate-200 py-1 text-center text-xs text-slate-600 font-bold no-print">

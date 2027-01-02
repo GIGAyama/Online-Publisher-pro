@@ -2,13 +2,15 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import './setup.mjs';
-import { Pics, PicMail, Turns, memoryBox, markOf, mimeOf, lineClear, PIC_BYTES } from '../src/pics.js';
+import { Pics, PicMail, Turns, memoryBox, markOf, sizeOf, isOurPic, lineClear, PIC_BYTES } from '../src/pics.js';
 
 const tick = async (n = 30) => { for (let i = 0; i < n; i++) await new Promise((ok) => setImmediate(ok)); };
 /** そうなるまで待つ（印を作るのは、べつの糸の仕事なので、回数では決められない） */
 const until = async (fn) => { for (let i = 0; i < 20000 && !fn(); i++) await tick(1); await tick(3); };
+/** JPEG のはじめの部分（よこ w・たて h と書いてある） */
+const head = (w, h, ...before) => [0xff, 0xd8, ...before, 0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255];
 /** 中身のちがう、にせの JPEG */
-const jpeg = async (n, size = 400) => { const b = new Uint8Array(size).fill(n); b.set([0xff, 0xd8, 0xff]); return { id: await markOf(b.buffer), mime: 'image/jpeg', data: b.buffer }; };
+const jpeg = async (n, size = 400, [w, h] = [960, 720]) => { const b = new Uint8Array(size).fill(n); b.set(head(w, h)); return { id: await markOf(b.buffer), mime: 'image/jpeg', data: b.buffer }; };
 const store = (o) => { let n = 0; return new Pics(Promise.resolve(memoryBox()), { url: () => 'u' + ++n, ...o }); };
 /** 先生と児童の、線の両はし。net.up = false で切れる。change(m) で、とちゅうで中身を変える */
 const pair = (from, to, { mayGive = () => true, change = (m) => m, patience = 1000 } = {}) => {
@@ -19,10 +21,11 @@ const pair = (from, to, { mayGive = () => true, change = (m) => m, patience = 10
   return { net, a, b, log };
 };
 
-test('絵のふりをした、ほかのものを見分ける', async () => {
-  const of = (...v) => mimeOf(new Uint8Array(v).buffer);
-  assert.equal(of(0xff, 0xd8, 0xff, 0xe0), 'image/jpeg'); assert.equal(of(0x89, 0x50, 0x4e, 0x47), 'image/png'); assert.equal(of(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50), 'image/webp');
-  assert.equal(mimeOf(new TextEncoder().encode('<svg onload="alert(1)">').buffer), ''); assert.equal(mimeOf(new TextEncoder().encode('<html>').buffer), ''); assert.equal(of(), ''); assert.equal(of(0xff), '');
+test('このアプリが作る形の絵（大きすぎない JPEG）だけを通す', async () => {
+  const buf = (v) => new Uint8Array([...v, ...Array(40).fill(0)]).buffer, app0 = [0xff, 0xe0, 0, 6, 1, 2, 3, 4], dri = [0xff, 0xff, 0xd0];
+  assert.deepEqual(sizeOf(buf(head(960, 720))), { w: 960, h: 720 }); assert.deepEqual(sizeOf(buf(head(300, 5, ...app0, ...dri))), { w: 300, h: 5 });        // 前に、ほかの部分や、詰めものがあっても読める
+  assert.equal(isOurPic(buf(head(960, 720))), true); assert.equal(isOurPic(buf(head(1601, 10))), false); assert.equal(isOurPic(buf(head(20000, 20000))), false); assert.equal(isOurPic(buf(head(0, 720))), false);
+  for (const v of [[], [0xff], [0xff, 0xd8], [0xff, 0xd8, 0xff, 0xda], [0xff, 0xd8, 0, 0], [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff], [0x89, 0x50, 0x4e, 0x47], ...['<svg onload="alert(1)">', '<html>', 'RIFF1234WEBP'].map((s) => new TextEncoder().encode(s))]) assert.equal(isOurPic(new Uint8Array(v).buffer), false, String(v));
 });
 
 test('足りない絵を、たのんで、受けとって、しまう。つないで読むだけの本の絵は、しまわない', async () => {
@@ -40,9 +43,26 @@ test('とちゅうで変わった絵・大きすぎる絵・たのんでいな�
     const to = store(), { a, log } = pair(from, to, { change }); await from.add(p);
     a.need([p.id]); await until(() => log.length); assert.deepEqual(log, [[p.id, 'bad']]); assert.equal(await to.has(p.id), false);
   }
-  const to = store(), { a, log } = pair(from, to); await from.add(big);
-  a.need([big.id]); await until(() => log.length); assert.deepEqual(log, [[big.id, 'bad']]);
+  const wide = await jpeg(5, 400, [20000, 20000]);
+  for (const x of [big, wide]) { const to = store(), { a, log } = pair(from, to); await from.add(x); a.need([x.id]); await until(() => log.length); assert.deepEqual(log, [[x.id, 'bad']]); }
+  const to = store(), { a } = pair(from, to);
   a.receive({ type: 'pic', id: other.id, mime: 'image/jpeg', data: other.data }); await tick(); assert.equal(await to.has(other.id), false);
+});
+
+test('返事をしない端末が 1 台あっても、ほかの人の絵は止まらない', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const asks = new Turns(3), from = store(), to = store(), good = [], sent = [], ids = await Promise.all(Array.from({ length: 12 }, (_, i) => jpeg(i + 1))); for (const p of ids) await from.add(p);
+    const quiet = new PicMail({ asks, lanes: 2, hold: 8000, patience: 40000, send: (m) => { sent.push(m.pics[0]); return true; } }); quiet.need(ids.slice(0, 10).map((p) => p.id));
+    await tick(); assert.equal(sent.length, 2);      // 10 まいあっても、いちどにたのむのは 2 まい
+    const b = new PicMail({ send: (m) => { setImmediate(() => a.receive(m)); return true; }, give: (id) => from.get(id) }), a = new PicMail({ asks, lanes: 2, send: (m) => { setImmediate(() => b.receive(m)); return true; }, take: (r) => to.add(r), done: (id, how) => good.push(how) });
+    a.need(ids.slice(10).map((p) => p.id)); await until(() => good.length === 2); assert.deepEqual(good, ['ok', 'ok']);       // 時計を進めなくても、終わる
+    // 返事をしない端末が、順番をぜんぶふさいでいても、8 秒たてば、ゆずる
+    const more = Array.from({ length: 2 }, () => new PicMail({ asks, lanes: 2, hold: 8000, patience: 40000, send: () => true })); more.forEach((m, i) => m.need([ids[i].id, ids[i + 2].id])); await tick();
+    const late = [], c = await jpeg(99), d = new PicMail({ asks, lanes: 2, send: () => true, take: async () => true, done: (id, how) => late.push(how) }); d.send = (m) => { setImmediate(() => d.receive({ type: 'pic', id: m.pics[0], small: false, data: c.data })); return true; };
+    d.need([c.id]); await tick(); assert.deepEqual(late, []); for (let i = 0; i < 2; i++) { mock.timers.tick(8001); await tick(); } await until(() => late.length); assert.deepEqual(late, ['ok']);
+    for (const m of [quiet, a, b, d, ...more]) m.stop();
+  } finally { mock.timers.reset(); }
 });
 
 test('見せてよい絵だけを渡す（印を知っていても、ほかの子の絵はもらえない）', async () => {

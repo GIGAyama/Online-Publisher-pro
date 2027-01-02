@@ -1,7 +1,7 @@
 /* store.js — 端末にしまうもの（作品・設定・先生の合言葉）の名前と形。画面は持たない。
  *
  * 先頭の import と export は、検査（tests/）から読むためのもの。組み立てるとき（tools/build.mjs）に外す。 */
-import { normalizePics, normalizeBook, normalizePub, normalizeVoices } from './shape.js';
+import { str, capText, normalizePics, normalizeBook, normalizePub, normalizeVoices, normalizeDropped, TEXT_MAX } from './shape.js';
 
 export const TEACHER_DB_KEY = 'shuppan_pro_teacher_db_v1';
 export const STUDENT_DB_KEY = 'shuppan_pro_student_db_v1';
@@ -85,17 +85,19 @@ export const safeParse = (raw, fallback) => {
 //                  pics（さし絵。pics.js）・book（表紙の色・本の字の大きさ。book.js）
 //                  （paper は、児童が書いた用紙。先生の画面でも、同じ行・同じマスに見えるように）
 //                  先生：correction（赤ペン）・note（ひとこと）・stamp・returnedAt・returnedText・teacherAt・gotAt
-//                  pub（出版の印。みんなの本だなに出した）・voices（読んだ人の感想）。library.js
+//                  pub（出版の印。みんなの本だなに出した）・voices（読んだ人の感想）・dropped（消した感想の番号）。library.js
 //   status        … draft 下書き → submitted 提出ずみ → rework 再提出 / completed 完了（returned は、前の版の名残り）
 //   correction    … { baseText, items: [{ id, start, end, comment, originalText, status: active | resolved, kind? }] } の JSON。
 //                  位置は baseText の中の位置。いまの本文に合わせるのは text.js の marksOf
 //   returnedText  … 前に返したときの本文。baseText と同じなら持たない（同じ文を 2 つしまわない）
-//   teacherAt     … 先生が最後にさわった時刻。児童の端末が、新しい赤ペンを持っているかを、これで比べる
+//   teacherAt     … 先生が、赤ペン・ひとこと・スタンプを最後にさわった時刻      shelfAt … 本だなのもの（出版の印・感想）が最後に変わった時刻
+//                  2 つに分けてあるのは、感想が 1 つ届いただけで、べつの端末で入れた赤ペンより新しい、とみなさないため（sync.js）
+//   pubAt         … 本だなに出した・はずした時刻
 //   updatedTimestamp … 児童が文を書いた時刻（前の版では、先生が赤ペンを入れた時刻のこともある）
 //   clientId      … 書いた端末の番号      sourceId … 先生の一覧で番号をつけ直した作品の、もとの番号（sync.js の claim）
+const TIMES = ['deletedAt', 'returnedAt', 'teacherAt', 'shelfAt', 'pubAt', 'gotAt', 'updatedTimestamp'], isTime = (v) => typeof v === 'number' && v >= 0 && v <= 8.64e15;      // 日づけにできる数
 export const normalizeDraft = (raw) => {
     const d = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-    const str = (v) => (typeof v === 'string' ? v : '');
     const memo = (d.memo && typeof d.memo === 'object') ? { a: str(d.memo.a), b: str(d.memo.b), c: str(d.memo.c) } : undefined;
     const out = {
         ...d,
@@ -105,7 +107,7 @@ export const normalizeDraft = (raw) => {
         name: str(d.name),
         content: str(d.content),
         status: DRAFT_STATUSES.includes(d.status) ? d.status : 'draft',
-        correction: (d.correction === null || d.correction === undefined) ? '' : d.correction,
+        correction: typeof d.correction === 'string' ? d.correction : d.correction && typeof d.correction === 'object' ? JSON.stringify(d.correction) : '',
         note: str(d.note),
         stamp: STAMPS.includes(d.stamp) ? d.stamp : '',
         checks: Array.isArray(d.checks) ? d.checks.filter(x => typeof x === 'string') : [],
@@ -113,10 +115,24 @@ export const normalizeDraft = (raw) => {
     if (memo && (memo.a || memo.b || memo.c)) out.memo = memo; else delete out.memo;
     if (d.paper && typeof d.paper === 'object') out.paper = paperOf(d.paper); else delete out.paper;
     // さし絵と本は、あるときだけ持つ（書いていない作品まで、長くならないように）
-    for (const [k, tidy] of [['pics', normalizePics], ['book', normalizeBook], ['pub', normalizePub], ['voices', normalizeVoices]]) { const v = tidy(d[k]); if (v && (v.length !== 0 || (k === 'voices' && Array.isArray(d[k])))) out[k] = v; else delete out[k]; }      // 感想が空の並びなのは「ぜんぶ消した」。無いのは「知らない」（sync.js）
-    for (const k of ['deletedAt', 'returnedAt', 'teacherAt', 'gotAt', 'updatedTimestamp']) if (typeof out[k] !== 'number') delete out[k];
+    for (const [k, tidy] of [['pics', normalizePics], ['book', normalizeBook], ['pub', normalizePub], ['voices', normalizeVoices], ['dropped', normalizeDropped]]) { const v = tidy(d[k]); if (v && (v.length !== 0 || (k === 'voices' && Array.isArray(d[k])))) out[k] = v; else delete out[k]; }      // 感想が空の並びなのは「ぜんぶ消した」。無いのは「知らない」（sync.js）
+    for (const k of TIMES) if (!isTime(out[k])) delete out[k];
     for (const k of ['returnedText', 'clientId', 'sourceId']) if (typeof out[k] !== 'string') delete out[k];
     return out;
+};
+
+/** よその端末や、ファイルから来た作品。この端末にあるもの（normalizeDraft）とちがって、決めた項目だけを通し、長さもおさえる。
+ *  知らない項目に大きなものをつけたり、改行を何万も入れたりして、この端末をいっぱいにしたり、止めたりできないように */
+const COMES = ['id', 'title', 'class', 'name', 'content', 'status', 'correction', 'note', 'stamp', 'checks', 'memo', 'paper', 'pics', 'book', 'pub', 'voices', 'dropped', 'returnedText', 'clientId', 'sourceId', 'updatedAt', 'sample', ...TIMES];
+export const admitDraft = (raw) => {
+    const d = normalizeDraft(raw && typeof raw === 'object' ? Object.fromEntries(COMES.filter(k => k in raw).map(k => [k, raw[k]])) : null), cut = (k, n) => { if (d[k] !== undefined) d[k] = str(d[k], n); };
+    for (const [k, n] of [['id', 200], ['title', 200], ['class', 60], ['name', 60], ['note', 2000], ['clientId', 200], ['sourceId', 200], ['updatedAt', 40]]) cut(k, n);
+    for (const k of ['content', 'returnedText']) if (d[k] !== undefined) d[k] = capText(d[k]);
+    if (d.correction.length > TEXT_MAX * 5) d.correction = '';         // 赤ペンは、もとの文と、コメント。これより長いものは、赤ペンではない
+    if (d.memo) d.memo = { a: d.memo.a.slice(0, 2000), b: d.memo.b.slice(0, 2000), c: d.memo.c.slice(0, 2000) };
+    d.checks = d.checks.slice(0, 40).map(x => x.slice(0, 40));
+    if (d.sample !== true) delete d.sample;
+    return d;
 };
 
 export const createEmptyDraft = () => normalizeDraft({ id: uuid() });

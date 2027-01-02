@@ -7,9 +7,9 @@
  *      ・児童が直している最中に、先生が赤ペンを 1 つ足すと、打ったばかりの文が消える
  *      ・先生が赤ペンを入れたあとで、児童の端末から古い写しが届くと、赤ペンが消える
  *    の両方が起きた。 */
-import { RETURNED_STATUSES } from './store.js';
+import { RETURNED_STATUSES, admitDraft } from './store.js';
 import { parseCorrectionData } from './text.js';
-import { withOpenVoices } from './library.js';
+import { withOpenVoices, publish, shelfPart, laterShelf, bothShelves } from './library.js';
 
 /** 赤ペンに、相手の端末の「なおした」の印を写す。コメントが書きかわっていたら、写さない（もう一度見てもらう） */
 const withDone = (items, other) => {
@@ -19,8 +19,12 @@ const withDone = (items, other) => {
 /** 書いた人のもののうち、無くてもよいもの。無いのは「外した」なので、相手の端末に残っていても、もどさない */
 const ownOf = ({ memo, pics, book }) => ({ memo, pics, book });
 const later = (a, b) => Math.max(a || 0, b || 0) || undefined;
-/** 先生が最後にさわった時刻（赤ペン・返却） */
-export const teacherTime = (d) => Math.max((d && d.teacherAt) || 0, (d && d.returnedAt) || 0);
+/** 児童が、文を書いた時刻 */
+const written = (d) => d.updatedTimestamp || 0;
+/** 先生が、赤ペン・ひとこと・スタンプ・返却で、最後にさわった時刻 */
+const penTime = (d) => Math.max((d && d.teacherAt) || 0, (d && d.returnedAt) || 0);
+/** 本だなのもの（出版の印・感想）も入れて、先生の端末で最後に変わった時刻。児童の端末に、新しいものを送るかどうかは、これで決める */
+export const teacherTime = (d) => Math.max(penTime(d), (d && d.shelfAt) || 0);
 
 /** 前の版で返した作品に、返した時刻を足す（前の版は、返した時刻を持っていない） */
 export const withReturnTime = (d) => (RETURNED_STATUSES.includes(d.status) && !d.returnedAt ? { ...d, returnedAt: d.updatedTimestamp || 1 } : d);
@@ -42,16 +46,27 @@ export const fromTeacher = (mine, theirs) => {
         correction: b.items.length || theirs.correction ? JSON.stringify({ baseText: b.baseText, items: withDone(b.items, a.items) }) : '',
         note: theirs.note, stamp: theirs.stamp, pub: theirs.pub,
         voices: theirs.voices || mine.voices,       // 無いのは、先生がべつの端末に替えて、感想を知らないとき。もらった感想を消さない（先生が消したときは、空の並びで来る）
-        teacherAt: theirs.teacherAt, returnedText: theirs.returnedText,
+        teacherAt: theirs.teacherAt, shelfAt: theirs.shelfAt, returnedText: theirs.returnedText,
         returnedAt: later(mine.returnedAt, theirs.returnedAt),
         status: fresh ? theirs.status : mine.status,
     };
 };
 
+/** 先生の端末で：児童から来た作品（つないで届いたもの・児童のファイル）を、受けとれる形にする。
+ *  つけ直した番号（sourceId）は、先生の端末だけが決める。児童が書いて送ったものを信じると、ほかの子の作品を置きかえられてしまう。
+ *  赤ペンの時刻が、いまより先なら、いまにする（その子の写しの赤ペンが、いつまでも先生のものより新しくならないように） */
+export const admitWork = (raw, now = Date.now()) => {
+    const { sourceId, ...d } = admitDraft(raw);
+    for (const k of ['teacherAt', 'returnedAt']) if (d[k] > now) d[k] = now;
+    return d;
+};
 /** 先生の端末で：児童から届いた作品 theirs を、手もとの作品 mine に合わせる */
-export const fromStudent = (mine, { pub, voices, ...theirs }) => {
+export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, ...theirs }) => {
     // 本だなに出すものと感想は、先生の端末だけが決める。児童の端末から来たものでは、けっして変えない
     if (!mine) return theirs;
+    // 前に使った端末に残っていた写しが、つないだだけで、ほかの端末で書いた新しい文や、提出したものを、置きかえないように。
+    // 「提出する」をおしたものは、いつでも受けとる（端末の時計は、ずれていることがある）
+    if (mine.clientId && theirs.clientId && mine.clientId !== theirs.clientId && theirs.status !== 'submitted' && (written(theirs) < written(mine) || mine.status === 'submitted' || mine.status === 'completed')) return mine;
     // 赤ペン・ひとこと・スタンプは、先生の端末のものを使う（先生が消したものが、児童の端末の古い写しでもどらないように）。先生が端末を替えたときだけは、児童の写しのほうが新しい
     const word = (theirs.teacherAt || 0) > (mine.teacherAt || 0) ? theirs : mine;
     let correction = theirs.correction;
@@ -70,19 +85,24 @@ export const fromStudent = (mine, { pub, voices, ...theirs }) => {
     };
 };
 
-const written = (d) => d.updatedTimestamp || 0;
 /** 同じ作品の写しが 2 つあるとき（2 つのタブ・ファイル・書きかけの控え）、1 つにする。
- *  文は、あとで書いたほう。赤ペン・ひとこと・返却は、先生があとでさわったほう。y に新しいものが無ければ、x をそのまま返す */
-export const joinCopies = (x, y) => {
-    const [a, b] = written(y) > written(x) ? [y, x] : [x, y];
-    return teacherTime(b) > teacherTime(a) ? { ...fromTeacher(a, b), gotAt: b.gotAt } : a;
+ *  文は、あとで書いたほう。赤ペン・ひとこと・返却は、先生があとでさわったほう。本だなのものは、shelves で合わせる。y に新しいものが無ければ、x をそのまま返す */
+export const joinCopies = (x, y, shelves = laterShelf) => {
+    const [a, b] = written(y) > written(x) ? [y, x] : [x, y], pen = penTime(b) > penTime(a), shelf = shelves(a, b);
+    return pen || shelf ? { ...(pen ? { ...fromTeacher(a, b), gotAt: b.gotAt } : a), ...(shelf || shelfPart(a)) } : a;
 };
+/** 先生の端末での、合わせ方（控えを読みこむとき・2 つのタブ） */
+export const joinDesk = (x, y) => joinCopies(x, y, bothShelves);
+/** 児童が書いたもの */
+export const OWN_KEYS = ['title', 'class', 'name', 'content', 'memo', 'pics', 'book'];
+/** くらべるための文字。中の項目の順は、気にしない（端末やタブによって、ならびがちがう） */
+const signOf = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => (p < q ? -1 : 1))) : x));
 /** 中身が同じか（書いた時刻だけがちがうものは、同じ） */
-export const sameWork = (a, b) => ['title', 'class', 'name', 'content', 'memo', 'pics', 'book', 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt'].every(k => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+export const sameWork = (a, b, keys = [...OWN_KEYS, 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt']) => keys.every(k => a[k] === b[k] || signOf(a[k]) === signOf(b[k]));
 
 /** 先生の端末で：児童が書き出したファイル d を読みこむ。手もとのほうが新しければ、文はそのまま（前のファイルを開いて、新しい提出を消さないように） */
 export const fromFile = (mine, d) => {
-    if (mine && !(written(d) > written(mine) || (written(d) === written(mine) && mine.status === 'draft'))) { const r = joinCopies(mine, d); return r === mine ? mine : { ...r, pub: mine.pub, voices: mine.voices }; }
+    if (mine && !(written(d) > written(mine) || (written(d) === written(mine) && mine.status === 'draft'))) return joinCopies(mine, d, () => null);
     // 書きかけのまま書き出していても、先生に渡したのなら、提出として受けとる（返した作品は、そのあとで書き直していれば）
     return fromStudent(mine, d.status === 'draft' || (d.status === 'rework' && written(d) > (d.returnedAt || 0)) ? { ...d, status: 'submitted' } : d);
 };
@@ -121,7 +141,8 @@ export const giveBack = (draft, status, adjusted) => {
     // 赤ペンが無いまま返すときも、つぎに出し直されたときにくらべられるように、いまの本文を残す
     out.correction = pack(draft.content, draft.correction ? adjusted : []);
     out.returnedText = undefined;
-    return out;
+    // 出してある作品が、書き直されてもどってきたとき：「完了」にしたなら、先生は、いまの文を見ている
+    return status === 'completed' && out.pub ? publish(out) : out;
 };
 
 /** 控え（バックアップ）を、いまの一覧に足す。同じ作品は、文も赤ペンも、それぞれ新しいほうを残す → { list, added, renewed } */
@@ -129,7 +150,7 @@ export const mergeLists = (mine, theirs) => {
     const map = new Map(mine.map(d => [d.id, d]));
     let added = 0, renewed = 0;
     for (const d of theirs) {
-        const m = map.get(d.id), one = m ? joinCopies(m, d) : d;
+        const m = map.get(d.id), one = m ? joinDesk(m, d) : d;
         if (one === m) continue;
         map.set(d.id, one);
         if (m) renewed++; else added++;

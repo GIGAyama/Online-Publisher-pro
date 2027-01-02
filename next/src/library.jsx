@@ -149,8 +149,9 @@ const LibraryWindow = ({ lib, linked, onConnect, onClose, onFiles, first }) => {
 
 /* ==== 先生の側 ==== */
 const SAY_NAMES = { check: '先生がたしかめてから出す', now: 'すぐに出す', off: '受けつけない' };
-/** 本だなの窓（先生）。works … 出している作品   ready … 出せるのに、まだ出していない作品   hold … 出しているが、書き直し中で見えない作品   waiting … たしかめを待っている感想 */
-const ShelfDesk = ({ works, ready, hold, waiting, isOn, rule, count, onSwitch, onRule, onPut, onTake, onRead, onShow, onDrop, onPack, onPrint, onClose }) => {
+/** 本だなの窓（先生）。works … 出している作品   ready … 出せるのに、まだ出していない作品   hold … 出しているが、書き直し中で見えない作品
+ *  again … 出したあとで書き直されて、先生がまだ見ていない作品（児童には見えない）   waiting … たしかめを待っている感想 */
+const ShelfDesk = ({ works, ready, hold, again, waiting, isOn, rule, count, onSwitch, onRule, onPut, onTake, onRead, onShow, onDrop, onPack, onPrint, onClose }) => {
     const root = useLayer(onClose), [names, setNames] = useState(rule.names), [talk, setTalk] = useState(true), [set, setSet] = useState(false);
     const Head = ({ children }) => <h3 className="font-bold text-slate-900 text-lg">{children}</h3>;
     return (
@@ -177,8 +178,18 @@ const ShelfDesk = ({ works, ready, hold, waiting, isOn, rule, count, onSwitch, o
                 {waiting.length > 0 && <section className="p-4 rounded-2xl border-2 border-amber-400 bg-amber-50">
                     <div className="flex flex-wrap items-center gap-2 mb-2"><Head><i className="bi bi-chat-heart-fill text-rose-700 mr-2" aria-hidden="true"></i>たしかめを待っている感想 {waiting.length}</Head>{waiting.length > 1 && <Btn tone="good" icon="bi-check2-all" onClick={() => onShow(waiting)} className="ml-auto">ぜんぶ出す</Btn>}</div>
                     <ul className="space-y-2">{waiting.map(({ d, v }) => <li key={v.id} className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-slate-300 bg-white">
-                        <p className="flex-[1_1_14rem] min-w-0"><span className="block text-slate-900 leading-relaxed whitespace-pre-line break-words">{v.text}</span><span className="block text-sm text-slate-600">{v.name || '名前なし'} → {d.name || '名前なし'}「{d.title || '無題'}」　{ago(v.at)}</span></p>
+                        <p className="flex-[1_1_14rem] min-w-0"><span className="block text-slate-900 leading-relaxed whitespace-pre-line break-words">{v.text}</span><span className="block text-sm text-slate-600">{v.name || '名前なし'} → {d.name || '名前なし'}「{d.title || '無題'}」　{ago(v.at)}</span>
+                            {v.also && <span className="block text-sm font-bold text-rose-800"><i className="bi bi-exclamation-circle mr-1" aria-hidden="true"></i>この端末からは、「{v.also}」の作品も提出されています</span>}</p>
                         <div className="flex gap-2 ml-auto"><Btn tone="danger" icon="bi-trash3" label="この感想を消す" onClick={() => onDrop(d, v)} /><Btn tone="good" icon="bi-check-lg" onClick={() => onShow([{ d, v }])}>出す</Btn></div>
+                    </li>)}</ul>
+                </section>}
+
+                {again.length > 0 && <section className="p-4 rounded-2xl border-2 border-amber-400 bg-amber-50">
+                    <Head><i className="bi bi-arrow-clockwise mr-2 text-amber-800" aria-hidden="true"></i>出したあとで書き直された作品 {again.length}</Head>
+                    <p className="mt-1 text-sm text-slate-800 leading-relaxed">中身を見て「出し直す」か「完了」にするまで、児童には見えません。</p>
+                    <ul className="mt-2 space-y-2">{again.map(d => <li key={d.id} className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-slate-300 bg-white">
+                        <p className="flex-[1_1_12rem] min-w-0 text-slate-900 break-words">{d.name || '名前なし'}「{d.title || '無題'}」</p>
+                        <div className="flex gap-2 ml-auto"><Btn icon="bi-book" label={`「${d.title || '無題'}」を読む`} onClick={() => onRead(d)}>読む</Btn><Btn tone="good" icon="bi-arrow-clockwise" label={`「${d.title || '無題'}」を出し直す`} onClick={() => onPut([d])}>出し直す</Btn></div>
                     </li>)}</ul>
                 </section>}
 
@@ -189,7 +200,7 @@ const ShelfDesk = ({ works, ready, hold, waiting, isOn, rule, count, onSwitch, o
 
                 <section>
                     <Head>出している本 {works.length}さつ</Head>
-                    {hold.length > 0 && <p className="mt-1 text-sm text-slate-700">{hold.map(d => `${d.name || '名前なし'}「${d.title || '無題'}」`).join('、')}は、書き直し中なので、いまは見えません。出し直すと、また見えます。</p>}
+                    {hold.length > 0 && <p className="mt-1 text-sm text-slate-700">{hold.map(d => `${d.name || '名前なし'}「${d.title || '無題'}」`).join('、')}は、書き直し中なので、いまは見えません。</p>}
                     {works.length ? <div className="mt-3"><BookGrid cards={works.map(d => ({ id: d.pub.id, title: d.title, name: d.name, book: d.book, pics: d.pics || NONE, voices: (d.voices || NONE).filter(v => v.ok).length }))} onOpen={c => onRead(works.find(d => d.pub.id === c.id))}
                         tools={c => <Btn tone="ghost" label={`「${c.title || '無題'}」を本だなからはずす`} onClick={() => onTake(works.find(d => d.pub.id === c.id))} className="text-sm !px-2">はずす</Btn>} /></div>
                         : <p className="mt-2 text-slate-800 leading-relaxed">まだありません。作品を「完了」にしてから、「本だなに出す」を押すと、ここにならびます。</p>}
@@ -199,7 +210,7 @@ const ShelfDesk = ({ works, ready, hold, waiting, isOn, rule, count, onSwitch, o
                     <Head><i className="bi bi-archive-fill text-emerald-700 mr-2" aria-hidden="true"></i>家でも読めるようにする（学級文庫のファイル）</Head>
                     <p className="text-sm text-slate-700 leading-relaxed">出している {works.length}さつを、1 つのファイルにします。Google Classroom などで配ると、児童はこのアプリの「本だな」→「学級文庫」に入れて、ネットがなくても読めます。<b>ファイルは、受けとった人がほかの人にも渡せます。</b>名前を入れるかどうかを、先に決めてください。</p>
                     <div className="flex flex-wrap gap-x-6">
-                        <label className="flex items-center gap-3 min-h-[48px] font-bold text-slate-900 cursor-pointer"><input type="checkbox" checked={names} onChange={e => setNames(e.target.checked)} className="w-6 h-6 accent-emerald-700 shrink-0" />名前を入れる</label>
+                        <label className="flex items-center gap-3 min-h-[48px] font-bold text-slate-900 cursor-pointer"><input type="checkbox" checked={names} onChange={e => setNames(e.target.checked)} className="w-6 h-6 accent-emerald-700 shrink-0" />名前と学級を入れる</label>
                         <label className="flex items-center gap-3 min-h-[48px] font-bold text-slate-900 cursor-pointer"><input type="checkbox" checked={talk} onChange={e => setTalk(e.target.checked)} className="w-6 h-6 accent-emerald-700 shrink-0" />感想も入れる</label>
                     </div>
                     <div className="flex flex-wrap gap-2"><Btn tone="good" icon="bi-download" onClick={() => onPack(works, names, talk)}>学級文庫のファイルにする</Btn><Btn icon="bi-printer" onClick={() => onPrint(works)}>本の形で ぜんぶ印刷する</Btn></div>

@@ -22,11 +22,22 @@ const toBuffer = async (v) => {
     if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
     return v && typeof v.arrayBuffer === 'function' ? v.arrayBuffer() : null;
 };
-/** ほんとうに絵か。名のっている種類は信じないで、中身のはじめを見る（絵のふりをした、ほかのものを画面に出さない） */
-export const mimeOf = (data) => {
-    const b = new Uint8Array(data, 0, Math.min(12, data.byteLength)), at = (i, ...v) => v.every((x, k) => b[i + k] === x);
-    return at(0, 0xff, 0xd8, 0xff) ? 'image/jpeg' : at(0, 0x89, 0x50, 0x4e, 0x47) ? 'image/png' : at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50) ? 'image/webp' : '';
+/** JPEG の、よことたて（中身のはじめのほうに書いてある） → { w, h }。JPEG でなければ null */
+export const sizeOf = (data) => {
+    const b = new Uint8Array(data);
+    if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+    for (let i = 2; i + 8 < b.length;) {
+        const m = b[i + 1];
+        if (b[i] !== 0xff || m === 0xd9 || m === 0xda) return null;      // 大きさが書いてあるところより先に、絵の中身が始まった
+        if (m === 0xff) { i++; continue; }
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { w: b[i + 7] * 256 + b[i + 8], h: b[i + 5] * 256 + b[i + 6] };
+        i += m === 0x01 || (m >= 0xd0 && m <= 0xd8) ? 2 : 2 + b[i + 2] * 256 + b[i + 3];
+    }
+    return null;
 };
+/** このアプリが作った絵の形か。名のっている種類は信じないで、中身を見る（絵のふりをした、ほかのものを画面に出さない）。
+ *  このアプリは、どの絵も 長いほうが 960 の JPEG に描き直す。小さなファイルでも、広げると何億ものマスになる絵があり、出したとたんに画面が落ちるので、大きさも見る */
+export const isOurPic = (data) => { const s = data.byteLength <= PIC_BYTES && sizeOf(data); return !!s && s.w > 0 && s.h > 0 && Math.max(s.w, s.h) <= 1600; };
 
 /* ---- しまう場所。IndexedDB が使えないところ（一部のプライベートウィンドウ）では、このページを閉じるまで覚えておくだけにする ---- */
 export const memoryBox = () => {
@@ -127,46 +138,50 @@ export class Turns {
     next() { while (this.busy < this.max && this.line.length) { this.busy++; this.line.shift()().finally(() => { this.busy--; this.next(); }); } }
 }
 
-const PATIENCE = 40000;                          // これだけ待って来なければ、もう一度たのむ
+const PATIENCE = 40000, HOLD = 8000;              // PATIENCE … これだけ待って来なければ、もう一度たのむ   HOLD … これだけ待っても来なければ、みんなの順番（asks）は、つぎの人にゆずる
 /** 1 本の線の上で、足りない絵をたのみ、たのまれた絵を渡す係。
  *    send(m) → 送れたか     take({ id, small, mime, data }) → しまえたか     give(id, small) → { mime, data } か null（渡してよいものだけ）
  *    done(id, how) … 1 まい終わった。how … 'ok' しまえた・'none' 相手も持っていない・'full' しまえない・'bad' こわれている・'late' 来ない・'gone' 線が切れた
  *    asks・gives … 何本もの線で分けあう順番（先生の端末は、40 本をいちどにさばく。1 まいずつ早く終わらせたほうが、みんなを待たせない）
- *    own … この線の中での順番。1 まい渡してから、つぎの 1 まいを gives にならべるので、1 人が 10 まいたのんでも、ほかの人の 1 まいめが先になる
+ *    own・lane … この線の中での順番（渡すほう・たのむほう）。1 まい渡してから、つぎの 1 まいを gives にならべるので、1 人が 10 まいたのんでも、ほかの人の 1 まいめが先になる
+ *    lanes … この線に、いちどにたのむ数。先生の端末では 2 にして、返事をしない端末が 1 台あっても、みんなの順番（asks）を ふさがないようにする
  *    clear() … 送ったものが、ぜんぶ出ていったか */
 export class PicMail {
-    constructor(o) { Object.assign(this, { done() {}, clear: () => true, asks: new Turns(6), gives: new Turns(4), patience: PATIENCE, ...o }); this.list = new Map(); this.stopped = false; this.own = new Turns(1); }
+    constructor(o) { Object.assign(this, { done() {}, clear: () => true, asks: new Turns(6), gives: new Turns(4), patience: PATIENCE, hold: HOLD, lanes: 6, ...o }); this.list = new Map(); this.stopped = false; this.own = new Turns(1); this.lane = new Turns(this.lanes); }
     /** この絵がほしい。もうたのんであるものは、二重にはたのまない */
     need(ids, small = false) {
         for (const id of ids) {
             const k = (small ? 's' : 'b') + id;
             if (!isPicId(id) || this.list.has(k) || this.stopped) continue;
-            const x = { id, small, ok: null, timer: 0 };
+            const x = { id, small, ok: null, free: null, timer: 0 };
             this.list.set(k, x);
-            this.asks.run(() => this.chase(x)).then((how) => { this.list.delete(k); this.done(id, how || 'late', small); });
+            this.lane.run(() => this.chase(x)).then((how) => { this.list.delete(k); this.done(id, how || 'late', small); });
         }
     }
     /** 1 まい分：来るまで、3 回までたのむ */
     async chase(x) {
         let how = 'gone';
         for (let i = 0; i < 3 && !this.stopped; i++) {
-            how = await new Promise((ok) => { x.ok = ok; this.ask(x); });
-            clearTimeout(x.timer);
+            how = await new Promise((ok) => {
+                x.ok = ok; x.free = null;
+                this.asks.run(() => new Promise((free) => { if (x.ok !== ok || this.stopped) { free(); return; } x.free = free; x.held = setTimeout(free, this.hold); this.ask(x); }));
+            });
+            clearTimeout(x.timer); clearTimeout(x.held); x.ok = null;
+            if (x.free) x.free();
             if (how !== 'late' && how !== 'bad') break;
         }
-        x.ok = null;
         return how;
     }
     /** つながっていなければ、つながる（again）まで待つ */
     ask(x) { clearTimeout(x.timer); if (this.send({ type: 'want', pics: [x.id], small: x.small })) x.timer = setTimeout(() => x.ok && x.ok('late'), this.patience); }
     /** つなぎ直した：たのんだままのものを、たのみ直す */
-    again() { for (const x of this.list.values()) if (x.ok) this.ask(x); }
+    again() { for (const x of this.list.values()) if (x.ok && x.free) this.ask(x); }
     stop() { this.stopped = true; for (const x of this.list.values()) { clearTimeout(x.timer); if (x.ok) x.ok('gone'); } }
     /** 線の上を来たものを受けとる → この係のものだったか */
     receive(m) {
         if (m.type === 'want') { for (const id of (Array.isArray(m.pics) ? m.pics : []).filter(isPicId).slice(0, 12)) this.own.run(() => this.gives.run(() => this.hand(id, !!m.small))); return true; }
         if (m.type === 'pic') { this.got(m); return true; }
-        if (m.type === 'none') { for (const id of Array.isArray(m.pics) ? m.pics : []) { const x = this.list.get((m.small ? 's' : 'b') + id); if (x && x.ok) x.ok('none'); } return true; }
+        if (m.type === 'none') { for (const id of (Array.isArray(m.pics) ? m.pics : []).filter(isPicId)) { const x = this.list.get((m.small ? 's' : 'b') + id); if (x && x.ok) x.ok('none'); } return true; }
         return false;
     }
     async hand(id, small) {
@@ -177,12 +192,12 @@ export class PicMail {
         for (let i = 0; i < 600 && !this.stopped && !this.clear(); i++) await new Promise((ok) => setTimeout(ok, 50));
     }
     async got(m) {
-        const x = this.list.get((m.small ? 's' : 'b') + m.id);
+        const x = isPicId(m.id) && this.list.get((m.small ? 's' : 'b') + m.id);
         if (!x || !x.ok) return;                 // たのんでいないものは、受けとらない
         clearTimeout(x.timer);
-        const data = await toBuffer(m.data), mime = data && data.byteLength <= PIC_BYTES ? mimeOf(data) : '';
+        const data = await toBuffer(m.data);
         // 小さい絵は、先生の端末が作るもの。もとの絵の印とは合わないので、そのことは見られない
-        const good = mime && (x.small || await markOf(data) === x.id), how = good ? (await this.take({ id: x.id, small: x.small, mime, data }) ? 'ok' : 'full') : 'bad';
+        const good = data && isOurPic(data) && (x.small || await markOf(data) === x.id), how = good ? (await this.take({ id: x.id, small: x.small, mime: 'image/jpeg', data }) ? 'ok' : 'full') : 'bad';
         if (x.ok) x.ok(how);
     }
 }

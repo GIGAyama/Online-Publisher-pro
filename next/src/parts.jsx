@@ -180,6 +180,27 @@ const Toast = ({ toast, onClose }) => {
     );
 };
 
+/** 中の画面を描けなくなっても、アプリ全体をまっ白にしないで、かわりのもの（instead）を出す */
+class Guard extends React.Component {
+    constructor(p) { super(p); this.state = { bad: false }; }
+    static getDerivedStateFromError() { return { bad: true }; }
+    render() { return this.state.bad ? this.props.instead : this.props.children; }
+}
+/** 画面を描けなくなったときに出すもの。作品は、もう端末にしまってある。開き直してもだめなときのために、控えをとれるようにしておく。keep … 控えをとる */
+const Broken = ({ kid, keep }) => {
+    const t = kid ? furi : plainText;
+    return (
+        <div role="alert" className="flex-1 flex"><div className="m-auto max-w-md p-6 text-center">
+            <i className="bi bi-exclamation-triangle-fill text-5xl text-amber-700" aria-hidden="true"></i>
+            <p className="mt-3 text-lg font-bold text-slate-900 leading-loose">{t('{画面|がめん}を うまく 出せませんでした。{作品|さくひん}は、この{端末|たんまつ}に のこっています。')}</p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <Btn tone="dark" icon="bi-arrow-clockwise" onClick={() => window.location.reload()}>{t('{開|ひら}き{直|なお}す')}</Btn>
+                <Btn icon="bi-download" onClick={keep}>{t('{作品|さくひん}を ファイルに する')}</Btn>
+            </div>
+        </div></div>
+    );
+};
+
 /** 端末にしまえていないあいだ、ずっと出しておく知らせ。消えるお知らせだと、見のがして、書きつづけてしまう */
 const FullBar = ({ text, children }) => (
     <div role="alert" className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 sm:px-4 py-1.5 bg-rose-50 border-b-2 border-rose-700 text-rose-950 no-print kb-hide [&_.btn]:!px-3 max-sm:[&_.btn]:text-sm">

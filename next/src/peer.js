@@ -10,12 +10,15 @@
  *   児童 → 先生  sync_request … つながったときのあいさつ（手もとの作品の番号と時刻）
  *                submission   … 作品（書いている途中のものも、提出したものも）
  *                got          … 返却を受けとった      ping … 生きている
- *   先生 → 児童  return       … 赤ペンの入った作品    ack  … 提出を受けとって、しまった    full … しまえなかった
+ *   先生 → 児童  return       … 赤ペンの入った作品    ack  … 提出を受けとって、しまった（lost … 間に合わなかった絵の数）    full … しまえなかった
+ *                part         … 文は受けとった。絵を、順番にとりに行っている（left … のこりの数）    pics … 間に合わなかった絵も、そろった
  *                room         … お題・めあて・用紙。v: 2（返事をする版）の印も兼ねる。hi … つながって、はじめのもの     pong
  *                bye          … 部屋を閉じた（児童が、いつまでもつなぎ直そうとしないように）。why: 'moved' … 同じ児童が、べつのタブでつながった
+ *   絵のやりとり（want・pic・none）は pics.js、本だなのやりとり（books・book・voices・said・read・say）は library.js
  */
 import { generateRoomCode, normalizeRoomCode, peerIdForRoomCode } from './room.js';
 import { safeParse } from './store.js';
+import { str } from './shape.js';
 
 const LINK_VERSION = 2;
 const PING = 15000;            // 児童が「生きている」と知らせる間かく
@@ -75,7 +78,7 @@ export class RoomHost {
     }
     retry(fn, ms) { clearTimeout(this.timer); this.timer = setTimeout(fn, ms || waitFor(this.tries)); this.tries++; }
     welcome(conn) {
-        const meta = conn.metadata || {}, g = { key: typeof meta.clientId === 'string' ? meta.clientId : conn.peer, v: Number(meta.v) || 1, conn, at: Date.now() };
+        const meta = conn.metadata || {}, g = { key: str(meta.clientId, 60) || conn.peer, v: Number(meta.v) || 1, conn, at: Date.now() };
         const enter = () => {
             const old = this.guests.get(g.key);
             this.guests.set(g.key, g);
@@ -90,7 +93,8 @@ export class RoomHost {
             if (!d) return;
             if (d.type === 'ping') { this.post(g, { type: 'pong' }); return; }
             // 前の版の児童は、あいさつの中で名のる
-            if (d.type === 'sync_request' && typeof d.clientId === 'string' && d.clientId !== g.key) { this.guests.delete(g.key); g.key = d.clientId; enter(); }
+            const name = d.type === 'sync_request' && str(d.clientId, 60);
+            if (name && name !== g.key) { this.guests.delete(g.key); g.key = name; enter(); }
             this.onMessage(d, g);
         });
         const gone = () => { if (this.guests.get(g.key) === g) { this.guests.delete(g.key); this.tell(); } };

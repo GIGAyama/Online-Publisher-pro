@@ -2,6 +2,7 @@
  * 名前も中身も絵も、この画面のために作ったもの。印刷や書き出しで本物とまざらないよう、sample の印をつけてある。 */
 import { normalizeDraft } from './store.js';
 import { shrinkPic } from './pics.js';
+import { lookKey } from './library.js';
 
 const svg = (body) => `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">${body}</svg>`;
 const PICTURES = {
@@ -24,12 +25,13 @@ const WORKS = [
     ['見本 ゆい', 'れい6年1組', '伝えるということ', '　私は、一年生に本の読み聞かせをする活動で、伝えることのむずかしさを知った。\n　初めて読んだ日、私は練習した通りに、すらすらと読むことができた。しかし、一年生は途中からよそ見を始めました。私は、何がいけなかったのか分からなかった。\n　次の週、私は読む速さを落とし、ページをめくる前に、一人一人の顔を見るようにした。すると、一番前の子が身を乗り出して、「それで、どうなるの。」と聞いてくれた。その一言が、今でも心に残っている。\n　伝えるとは、自分が上手に話すことではない。相手が受け取れるように、相手を見ることだ。私は、これからもこの気持ちを大切にしたい。',
         { status: 'completed', out: 2, book: { color: 'navy', text: 's' }, pics: [['reading', 1, 'm', 'rectangle', 'ひらいた本と ハート']], voices: [['見本 はると', '一人一人の顔を見るところが、すてきだと思いました。', true]] }],
 ];
+/** 本だなに出してある見本。先生が、いまの中身を見て出したことにする */
+const onShelf = (d, at) => ({ ...d, pub: { id: `book-${d.id}`, at, seen: lookKey(d) } });
 /** pics … samplePics が作った絵 */
-export const sampleDrafts = (pics = {}, now = Date.now()) => WORKS.map(([name, klass, title, content, x], i) => normalizeDraft({
+export const sampleDrafts = (pics = {}, now = Date.now()) => WORKS.map(([name, klass, title, content, x], i) => [x.out, normalizeDraft({
     id: `sample-${i + 1}`, name, class: klass, title, content, status: x.status, sample: true, book: x.book,
     pics: x.pics.filter(([k]) => pics[k]).map(([k, page, size, shape, words], n) => ({ id: `s${n}`, ...pics[k], page, size, shape, words })),
-    pub: x.out ? { id: `sample-book-${i + 1}`, at: now - 1000 + x.out } : undefined,
     voices: (x.voices || []).map(([who, text, ok], n) => ({ id: `sample-voice-${i}-${n}`, name: who, text, ok, at: now - 120000 + n * 1000 })),
     ...(x.status === 'completed' ? { returnedAt: now - 60000, teacherAt: now - 60000 } : {}),
     updatedAt: new Date(now - i * 60000).toLocaleString('ja-JP'), updatedTimestamp: now - (i + 2) * 60000,
-}));
+})]).map(([out, d]) => (out ? onShelf(d, now - 1000 + out) : d));

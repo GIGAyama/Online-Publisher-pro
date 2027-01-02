@@ -20,8 +20,8 @@ import { joinCopies } from './sync.js';
 const GONE_DAYS = 370;
 
 export class Shelf {
-    /** tidy … 読んだ作品を、ととのえる（前の版の作品に、足りないものを足すなど） */
-    constructor(key, tidy = (d) => d) { this.key = key; this.tidy = (x) => tidy(normalizeDraft(x)); this.raw = null; this.base = new Map(); this.text = new WeakMap(); this.owed = false; }
+    /** tidy … 読んだ作品を、ととのえる（前の版の作品に、足りないものを足すなど）   join … 両方のタブで変わった作品の、合わせ方（先生の端末では joinDesk） */
+    constructor(key, tidy = (d) => d, join = joinCopies) { this.key = key; this.tidy = (x) => tidy(normalizeDraft(x)); this.join = join; this.raw = null; this.base = new Map(); this.text = new WeakMap(); this.owed = false; }
     read(more = '') { try { return localStorage.getItem(this.key + more); } catch (e) { return null; } }
     parse(raw) { const l = safeParse(raw, []); return Array.isArray(l) ? l.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : []; }
     gone() { const g = safeParse(this.read('_gone'), {}); return typeof g === 'object' && !Array.isArray(g) ? g : {}; }
@@ -50,7 +50,7 @@ export class Shelf {
             if (!t) { if (here || !gone[m.id]) { out.push(m); this.owed = true; } continue; }
             const text = JSON.stringify(t);
             if (b && b.raw === text) { out.push(m); this.base.set(m.id, { raw: text, kept: here ? null : m }); continue; }
-            const d = this.tidy(t), one = here ? joinCopies(m, d) : d;
+            const d = this.tidy(t), one = here ? this.join(m, d) : d;
             out.push(one); this.base.set(m.id, { raw: text, kept: one === d ? d : null });
         }
         for (const [id, t] of theirs) {

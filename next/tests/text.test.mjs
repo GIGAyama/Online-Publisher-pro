@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dice } from './setup.mjs';
-import { parseGenkoPaper, cellOf, placeOf, marksOf, sentencesOf, splitChars, countChars, upright, sheetsOf, correctionAt, marksAt, diffTexts, endOf } from '../src/text.js';
+import { parseGenkoPaper, cellOf, placeOf, marksOf, sentencesOf, splitChars, countChars, upright, sheetsOf, correctionAt, marksAt, diffTexts, endOf, parseCorrectionData, cleanComment } from '../src/text.js';
+import { normalizeDraft } from '../src/store.js';
 
 const set = (charsPerLine, kinsokuMode) => ({ charsPerLine, kinsokuMode });
 const show = (line) => line.map((x) => (x.c || '□') + (x.tail || '')).join('');
@@ -76,6 +77,14 @@ test('児童が書き足しても消しても、赤ペンは同じ言葉につ�
 
 test('こわれた赤ペンのデータでも、落ちない', () => {
   for (const correction of ['', null, undefined, '{', '[]', '{"items":3}', 'null', '"\\"[]\\""', '{"items":[{"id":"x"}]}', '{"items":[null,null]}', '{"baseText":5,"items":[3,"x",{"id":"y","start":"0","end":null}]}']) assert.ok(marksOf({ content: 'あ', correction }).every((m) => m && m.no > 0), String(correction));
+});
+
+test('赤ペンの形をした、字でないもの・長すぎるもの・多すぎるものが来ても、字と数だけになる', () => {
+  const evil = { toString: 1, valueOf: 1 }, good = { id: 'a', start: 0, end: 1, comment: 'よい', originalText: 'あ', status: 'resolved', kind: 'good' };
+  const list = parseCorrectionData({ baseText: evil, items: [{ id: evil, start: evil, end: '9', comment: evil, originalText: evil, status: evil, kind: evil, x: 1 }, { id: 'b', start: -5, end: 1.5, comment: 'あ'.repeat(9999) }, { id: 'c', start: 5, end: 2 }, good] }, 'あいう');
+  assert.equal(list.baseText, 'あいう'); assert.deepEqual(list.items[0], { id: 'm0', start: 0, end: 0, comment: '', originalText: '', status: 'active' }); assert.equal(list.items[1].comment.length, 1000); assert.deepEqual([list.items[2].start, list.items[2].end], [5, 5]); assert.deepEqual(list.items[3], good);
+  assert.equal(parseCorrectionData({ items: Array(5000).fill(good) }, '').items.length, 500);
+  for (const correction of [{ baseText: 'あいう', items: [{ comment: evil }] }, [evil]]) { const d = normalizeDraft({ content: 'あいう', correction }); assert.equal(typeof d.correction, 'string'); for (const m of marksOf(d)) assert.equal(`${m.id}${cleanComment(m.comment)}`, 'm0'); }
 });
 
 test('赤ペンが重なるところは、いちばんせまいものを選ぶ。すんだものは、児童には出さない', () => {

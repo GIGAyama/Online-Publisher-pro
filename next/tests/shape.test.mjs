@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './setup.mjs';
-import { normalizePics, normalizeBook, bookOf, normalizePub, normalizeVoices, normalizeLibraryRule, isPicId, PIC_MAX, VOICE_MAX, VOICES_MAX } from '../src/shape.js';
-import { normalizeDraft, hasWriting } from '../src/store.js';
+import { normalizePics, normalizeBook, bookOf, normalizePub, normalizeVoices, normalizeDropped, normalizeLibraryRule, capText, isPicId, PIC_MAX, VOICE_MAX, VOICES_MAX, TEXT_MAX, LINES_MAX } from '../src/shape.js';
+import { normalizeDraft, admitDraft, hasWriting } from '../src/store.js';
 
 export const mark = (n) => String(n).padStart(64, '0');
 const pic = (o) => ({ id: 'a', pic: mark(1), page: 2, size: 'l', shape: 'star', words: 'うみ', w: 800, h: 600, ...o });
@@ -34,6 +34,24 @@ test('出版の印と感想：形をそろえ、数と長さをおさえる', ()
   assert.equal(v.length, 1); assert.equal(v[0].text.length, VOICE_MAX); assert.equal(v[0].ok, false); assert.equal(v[0].x, undefined);        // ok は、true のときだけ「出してよい」
   assert.equal(normalizeVoices(Array.from({ length: 999 }, (_, i) => ({ id: 'v' + i, text: 'x', at: i }))).length, VOICES_MAX);
 });
+
+test('長すぎる文は、入るところまで。改行だけが何万も来ても、行の数をおさえる', () => {
+  assert.equal(capText('あ\nい\n'), 'あ\nい\n'); assert.equal(capText(5), ''); assert.equal(capText('あ'.repeat(99999)).length, TEXT_MAX);
+  const s = capText('あ\n'.repeat(5000)); assert.equal(s.split('\n').length, LINES_MAX + 1); assert.equal(s.replace(/\n/g, ''), 'あ'.repeat(5000));       // 字は消さない
+});
+
+test('よその端末やファイルから来た作品：決めた項目だけを、決めた長さまで', () => {
+  const big = 'あ'.repeat(900000), d = admitDraft({ id: 'x', title: big, class: big, name: big, content: big, note: big, correction: big, returnedText: big, memo: { a: big, b: big, c: big }, checks: Array(999).fill(big), clientId: big, sourceId: big, updatedAt: { toString: 1 }, junk: big, peerId: 'p', sample: 'yes', pics: Array.from({ length: 99 }, () => pic()), voices: [{ id: 'v', text: big, name: big, from: big, also: big }], dropped: Array(9999).fill(0).map((_, i) => 'd' + i), updatedTimestamp: 5, teacherAt: Infinity, returnedAt: 9e15, gotAt: -1, pubAt: '3' });
+  assert.ok(JSON.stringify(d).length < 400000, String(JSON.stringify(d).length)); for (const k of ['junk', 'peerId', 'sample']) assert.ok(!(k in d), k);
+  assert.equal(d.updatedTimestamp, 5); for (const k of ['teacherAt', 'returnedAt', 'gotAt', 'pubAt']) assert.ok(!(k in d), k);       // 日づけにできない時刻は、無いものとする
+  assert.equal(typeof d.updatedAt, 'string'); assert.equal(d.dropped.length, VOICES_MAX);
+  for (const raw of [null, 3, 'x', [], undefined]) assert.equal(admitDraft(raw).status, 'draft');
+  // この端末にあるもの（normalizeDraft）では、知らない項目も消さない（新しい版が足したものを、古い版のタブが消してしまわないように）
+  assert.equal(normalizeDraft({ id: 'x', later: 1 }).later, 1);
+  const own = { id: 'x', title: '題', class: '3-1', name: 'な', content: '文', status: 'rework', note: 'ひとこと', stamp: 'star', correction: '{"baseText":"文","items":[]}', updatedAt: '2026/1/1', updatedTimestamp: 5, clientId: 'c', sample: true }; for (const k of Object.keys(own)) assert.deepEqual(admitDraft(own)[k], own[k], k);
+});
+
+test('消した感想の番号：形と数をおさえる', () => { assert.deepEqual(normalizeDropped('x'), []); assert.deepEqual(normalizeDropped(['a', 'a', '', 3, null, 'b']), ['a', 'b']); assert.deepEqual(normalizeDraft({ id: 'x', dropped: [] }).dropped, undefined); });
 
 test('本だなの決まり：分からないときは、先生がたしかめてから出す', () => {
   assert.equal(normalizeLibraryRule(null).say, 'check'); assert.equal(normalizeLibraryRule({ say: 'なに' }).say, 'check'); assert.equal(normalizeLibraryRule({ say: 'now' }).say, 'now');

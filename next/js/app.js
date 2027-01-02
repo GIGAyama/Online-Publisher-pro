@@ -6,6 +6,13 @@ const whole = (v, low, high, other) => {
   return n >= low && n <= high ? n : other;
 };
 const listOfThings = v => Array.isArray(v) ? v.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : [];
+const TEXT_MAX = 60000,
+  LINES_MAX = 2000;
+const capText = v => {
+  const s = str(v, TEXT_MAX);
+  let n = 0;
+  return s.split('\n', LINES_MAX + 2).length <= LINES_MAX + 1 ? s : s.replace(/\n/g, () => ++n > LINES_MAX ? '' : '\n');
+};
 const PIC_MAX = 10;
 const PIC_SIZES = ['m', 's', 'l', 'full'];
 const PIC_SHAPES = ['rectangle', 'rounded', 'circle', 'blob', 'rhombus', 'star', 'octagon', 'ticket'];
@@ -43,8 +50,11 @@ const bookOf = d => normalizeBook(d && d.book) || {
   text: BOOK_TEXTS[0]
 };
 const normalizePub = raw => raw && typeof raw === 'object' && str(raw.id) && Number(raw.at) > 0 ? {
-  id: str(raw.id).slice(0, 60),
-  at: Number(raw.at)
+  id: str(raw.id, 60),
+  at: Number(raw.at),
+  ...(str(raw.seen) ? {
+    seen: str(raw.seen, 40)
+  } : {})
 } : null;
 const VOICE_MAX = 200;
 const VOICES_MAX = 300;
@@ -59,9 +69,11 @@ const normalizeVoices = raw => {
       ok: v.ok === true
     };
     if (str(v.from)) out.from = v.from.slice(0, 60);
+    if (str(v.also)) out.also = v.also.slice(0, 40);
     return out;
   });
 };
+const normalizeDropped = raw => Array.isArray(raw) ? Array.from(new Set(raw.filter(x => str(x)).map(x => x.slice(0, 60)))).slice(-VOICES_MAX) : [];
 const SAY_RULES = ['check', 'now', 'off'];
 const normalizeLibraryRule = raw => {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -126,9 +138,10 @@ const safeParse = (raw, fallback) => {
     return fallback;
   }
 };
+const TIMES = ['deletedAt', 'returnedAt', 'teacherAt', 'shelfAt', 'pubAt', 'gotAt', 'updatedTimestamp'],
+  isTime = v => typeof v === 'number' && v >= 0 && v <= 8.64e15;
 const normalizeDraft = raw => {
   const d = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const str = v => typeof v === 'string' ? v : '';
   const memo = d.memo && typeof d.memo === 'object' ? {
     a: str(d.memo.a),
     b: str(d.memo.b),
@@ -142,20 +155,38 @@ const normalizeDraft = raw => {
     name: str(d.name),
     content: str(d.content),
     status: DRAFT_STATUSES.includes(d.status) ? d.status : 'draft',
-    correction: d.correction === null || d.correction === undefined ? '' : d.correction,
+    correction: typeof d.correction === 'string' ? d.correction : d.correction && typeof d.correction === 'object' ? JSON.stringify(d.correction) : '',
     note: str(d.note),
     stamp: STAMPS.includes(d.stamp) ? d.stamp : '',
     checks: Array.isArray(d.checks) ? d.checks.filter(x => typeof x === 'string') : []
   };
   if (memo && (memo.a || memo.b || memo.c)) out.memo = memo;else delete out.memo;
   if (d.paper && typeof d.paper === 'object') out.paper = paperOf(d.paper);else delete out.paper;
-  for (const [k, tidy] of [['pics', normalizePics], ['book', normalizeBook], ['pub', normalizePub], ['voices', normalizeVoices]]) {
+  for (const [k, tidy] of [['pics', normalizePics], ['book', normalizeBook], ['pub', normalizePub], ['voices', normalizeVoices], ['dropped', normalizeDropped]]) {
     const v = tidy(d[k]);
     if (v && (v.length !== 0 || k === 'voices' && Array.isArray(d[k]))) out[k] = v;else delete out[k];
   }
-  for (const k of ['deletedAt', 'returnedAt', 'teacherAt', 'gotAt', 'updatedTimestamp']) if (typeof out[k] !== 'number') delete out[k];
+  for (const k of TIMES) if (!isTime(out[k])) delete out[k];
   for (const k of ['returnedText', 'clientId', 'sourceId']) if (typeof out[k] !== 'string') delete out[k];
   return out;
+};
+const COMES = ['id', 'title', 'class', 'name', 'content', 'status', 'correction', 'note', 'stamp', 'checks', 'memo', 'paper', 'pics', 'book', 'pub', 'voices', 'dropped', 'returnedText', 'clientId', 'sourceId', 'updatedAt', 'sample', ...TIMES];
+const admitDraft = raw => {
+  const d = normalizeDraft(raw && typeof raw === 'object' ? Object.fromEntries(COMES.filter(k => k in raw).map(k => [k, raw[k]])) : null),
+    cut = (k, n) => {
+      if (d[k] !== undefined) d[k] = str(d[k], n);
+    };
+  for (const [k, n] of [['id', 200], ['title', 200], ['class', 60], ['name', 60], ['note', 2000], ['clientId', 200], ['sourceId', 200], ['updatedAt', 40]]) cut(k, n);
+  for (const k of ['content', 'returnedText']) if (d[k] !== undefined) d[k] = capText(d[k]);
+  if (d.correction.length > TEXT_MAX * 5) d.correction = '';
+  if (d.memo) d.memo = {
+    a: d.memo.a.slice(0, 2000),
+    b: d.memo.b.slice(0, 2000),
+    c: d.memo.c.slice(0, 2000)
+  };
+  d.checks = d.checks.slice(0, 40).map(x => x.slice(0, 40));
+  if (d.sample !== true) delete d.sample;
+  return d;
 };
 const createEmptyDraft = () => normalizeDraft({
   id: uuid()
@@ -249,6 +280,22 @@ const formatRoomCode = code => {
   return c.length > 5 ? `${c.slice(0, 5)}-${c.slice(5)}` : c;
 };
 const peerIdForRoomCode = code => PEER_ID_PREFIX + normalizeRoomCode(code);
+const MARKS_MAX = 500;
+const tidyMark = (x, i) => {
+  const at = v => Number.isInteger(v) && v >= 0 ? v : 0,
+    start = at(x.start);
+  return {
+    id: str(x.id, 60) || `m${i}`,
+    start,
+    end: Math.max(start, at(x.end)),
+    comment: str(x.comment, 1000),
+    originalText: str(x.originalText, 2000),
+    status: x.status === 'resolved' ? 'resolved' : 'active',
+    ...(['fix', 'ask', 'good'].includes(x.kind) ? {
+      kind: x.kind
+    } : {})
+  };
+};
 const parseCorrectionData = (raw, fallbackText) => {
   let parsed = raw;
   while (typeof parsed === 'string') {
@@ -262,7 +309,7 @@ const parseCorrectionData = (raw, fallbackText) => {
     baseText: fallbackText || '',
     items: []
   };
-  const real = list => list.filter(x => x && typeof x === 'object');
+  const real = list => list.filter(x => x && typeof x === 'object').slice(0, MARKS_MAX).map(tidyMark);
   if (Array.isArray(parsed)) return {
     baseText: fallbackText || '',
     items: real(parsed)
@@ -596,7 +643,9 @@ const ownOf = ({
   book
 });
 const later = (a, b) => Math.max(a || 0, b || 0) || undefined;
-const teacherTime = d => Math.max(d && d.teacherAt || 0, d && d.returnedAt || 0);
+const written = d => d.updatedTimestamp || 0;
+const penTime = d => Math.max(d && d.teacherAt || 0, d && d.returnedAt || 0);
+const teacherTime = d => Math.max(penTime(d), d && d.shelfAt || 0);
 const withReturnTime = d => RETURNED_STATUSES.includes(d.status) && !d.returnedAt ? {
   ...d,
   returnedAt: d.updatedTimestamp || 1
@@ -629,17 +678,30 @@ const fromTeacher = (mine, theirs) => {
     pub: theirs.pub,
     voices: theirs.voices || mine.voices,
     teacherAt: theirs.teacherAt,
+    shelfAt: theirs.shelfAt,
     returnedText: theirs.returnedText,
     returnedAt: later(mine.returnedAt, theirs.returnedAt),
     status: fresh ? theirs.status : mine.status
   };
 };
+const admitWork = (raw, now = Date.now()) => {
+  const {
+    sourceId,
+    ...d
+  } = admitDraft(raw);
+  for (const k of ['teacherAt', 'returnedAt']) if (d[k] > now) d[k] = now;
+  return d;
+};
 const fromStudent = (mine, {
   pub,
+  pubAt,
   voices,
+  dropped,
+  shelfAt,
   ...theirs
 }) => {
   if (!mine) return theirs;
+  if (mine.clientId && theirs.clientId && mine.clientId !== theirs.clientId && theirs.status !== 'submitted' && (written(theirs) < written(mine) || mine.status === 'submitted' || mine.status === 'completed')) return mine;
   const word = (theirs.teacherAt || 0) > (mine.teacherAt || 0) ? theirs : mine;
   let correction = theirs.correction;
   if (word === mine && mine.correction) {
@@ -665,24 +727,24 @@ const fromStudent = (mine, {
     status: unseen ? mine.status : theirs.status
   };
 };
-const written = d => d.updatedTimestamp || 0;
-const joinCopies = (x, y) => {
-  const [a, b] = written(y) > written(x) ? [y, x] : [x, y];
-  return teacherTime(b) > teacherTime(a) ? {
-    ...fromTeacher(a, b),
-    gotAt: b.gotAt
+const joinCopies = (x, y, shelves = laterShelf) => {
+  const [a, b] = written(y) > written(x) ? [y, x] : [x, y],
+    pen = penTime(b) > penTime(a),
+    shelf = shelves(a, b);
+  return pen || shelf ? {
+    ...(pen ? {
+      ...fromTeacher(a, b),
+      gotAt: b.gotAt
+    } : a),
+    ...(shelf || shelfPart(a))
   } : a;
 };
-const sameWork = (a, b) => ['title', 'class', 'name', 'content', 'memo', 'pics', 'book', 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt'].every(k => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+const joinDesk = (x, y) => joinCopies(x, y, bothShelves);
+const OWN_KEYS = ['title', 'class', 'name', 'content', 'memo', 'pics', 'book'];
+const signOf = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => p < q ? -1 : 1)) : x);
+const sameWork = (a, b, keys = [...OWN_KEYS, 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt']) => keys.every(k => a[k] === b[k] || signOf(a[k]) === signOf(b[k]));
 const fromFile = (mine, d) => {
-  if (mine && !(written(d) > written(mine) || written(d) === written(mine) && mine.status === 'draft')) {
-    const r = joinCopies(mine, d);
-    return r === mine ? mine : {
-      ...r,
-      pub: mine.pub,
-      voices: mine.voices
-    };
-  }
+  if (mine && !(written(d) > written(mine) || written(d) === written(mine) && mine.status === 'draft')) return joinCopies(mine, d, () => null);
   return fromStudent(mine, d.status === 'draft' || d.status === 'rework' && written(d) > (d.returnedAt || 0) ? {
     ...d,
     status: 'submitted'
@@ -738,7 +800,7 @@ const giveBack = (draft, status, adjusted) => {
   };
   out.correction = pack(draft.content, draft.correction ? adjusted : []);
   out.returnedText = undefined;
-  return out;
+  return status === 'completed' && out.pub ? publish(out) : out;
 };
 const mergeLists = (mine, theirs) => {
   const map = new Map(mine.map(d => [d.id, d]));
@@ -746,7 +808,7 @@ const mergeLists = (mine, theirs) => {
     renewed = 0;
   for (const d of theirs) {
     const m = map.get(d.id),
-      one = m ? joinCopies(m, d) : d;
+      one = m ? joinDesk(m, d) : d;
     if (one === m) continue;
     map.set(d.id, one);
     if (m) renewed++;else added++;
@@ -759,9 +821,10 @@ const mergeLists = (mine, theirs) => {
 };
 const GONE_DAYS = 370;
 class Shelf {
-  constructor(key, tidy = d => d) {
+  constructor(key, tidy = d => d, join = joinCopies) {
     this.key = key;
     this.tidy = x => tidy(normalizeDraft(x));
+    this.join = join;
     this.raw = null;
     this.base = new Map();
     this.text = new WeakMap();
@@ -832,7 +895,7 @@ class Shelf {
         continue;
       }
       const d = this.tidy(t),
-        one = here ? joinCopies(m, d) : d;
+        one = here ? this.join(m, d) : d;
       out.push(one);
       this.base.set(m.id, {
         raw: text,
@@ -1164,7 +1227,7 @@ class RoomHost {
   welcome(conn) {
     const meta = conn.metadata || {},
       g = {
-        key: typeof meta.clientId === 'string' ? meta.clientId : conn.peer,
+        key: str(meta.clientId, 60) || conn.peer,
         v: Number(meta.v) || 1,
         conn,
         at: Date.now()
@@ -1196,9 +1259,10 @@ class RoomHost {
         });
         return;
       }
-      if (d.type === 'sync_request' && typeof d.clientId === 'string' && d.clientId !== g.key) {
+      const name = d.type === 'sync_request' && str(d.clientId, 60);
+      if (name && name !== g.key) {
         this.guests.delete(g.key);
-        g.key = d.clientId;
+        g.key = name;
         enter();
       }
       this.onMessage(d, g);
@@ -1468,10 +1532,27 @@ const toBuffer = async v => {
   if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
   return v && typeof v.arrayBuffer === 'function' ? v.arrayBuffer() : null;
 };
-const mimeOf = data => {
-  const b = new Uint8Array(data, 0, Math.min(12, data.byteLength)),
-    at = (i, ...v) => v.every((x, k) => b[i + k] === x);
-  return at(0, 0xff, 0xd8, 0xff) ? 'image/jpeg' : at(0, 0x89, 0x50, 0x4e, 0x47) ? 'image/png' : at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50) ? 'image/webp' : '';
+const sizeOf = data => {
+  const b = new Uint8Array(data);
+  if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+  for (let i = 2; i + 8 < b.length;) {
+    const m = b[i + 1];
+    if (b[i] !== 0xff || m === 0xd9 || m === 0xda) return null;
+    if (m === 0xff) {
+      i++;
+      continue;
+    }
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return {
+      w: b[i + 7] * 256 + b[i + 8],
+      h: b[i + 5] * 256 + b[i + 6]
+    };
+    i += m === 0x01 || m >= 0xd0 && m <= 0xd8 ? 2 : 2 + b[i + 2] * 256 + b[i + 3];
+  }
+  return null;
+};
+const isOurPic = data => {
+  const s = data.byteLength <= PIC_BYTES && sizeOf(data);
+  return !!s && s.w > 0 && s.h > 0 && Math.max(s.w, s.h) <= 1600;
 };
 const memoryBox = () => {
   const boxes = {
@@ -1713,7 +1794,8 @@ class Turns {
     }
   }
 }
-const PATIENCE = 40000;
+const PATIENCE = 40000,
+  HOLD = 8000;
 class PicMail {
   constructor(o) {
     Object.assign(this, {
@@ -1722,11 +1804,14 @@ class PicMail {
       asks: new Turns(6),
       gives: new Turns(4),
       patience: PATIENCE,
+      hold: HOLD,
+      lanes: 6,
       ...o
     });
     this.list = new Map();
     this.stopped = false;
     this.own = new Turns(1);
+    this.lane = new Turns(this.lanes);
   }
   need(ids, small = false) {
     for (const id of ids) {
@@ -1736,10 +1821,11 @@ class PicMail {
         id,
         small,
         ok: null,
+        free: null,
         timer: 0
       };
       this.list.set(k, x);
-      this.asks.run(() => this.chase(x)).then(how => {
+      this.lane.run(() => this.chase(x)).then(how => {
         this.list.delete(k);
         this.done(id, how || 'late', small);
       });
@@ -1750,12 +1836,23 @@ class PicMail {
     for (let i = 0; i < 3 && !this.stopped; i++) {
       how = await new Promise(ok => {
         x.ok = ok;
-        this.ask(x);
+        x.free = null;
+        this.asks.run(() => new Promise(free => {
+          if (x.ok !== ok || this.stopped) {
+            free();
+            return;
+          }
+          x.free = free;
+          x.held = setTimeout(free, this.hold);
+          this.ask(x);
+        }));
       });
       clearTimeout(x.timer);
+      clearTimeout(x.held);
+      x.ok = null;
+      if (x.free) x.free();
       if (how !== 'late' && how !== 'bad') break;
     }
-    x.ok = null;
     return how;
   }
   ask(x) {
@@ -1767,7 +1864,7 @@ class PicMail {
     })) x.timer = setTimeout(() => x.ok && x.ok('late'), this.patience);
   }
   again() {
-    for (const x of this.list.values()) if (x.ok) this.ask(x);
+    for (const x of this.list.values()) if (x.ok && x.free) this.ask(x);
   }
   stop() {
     this.stopped = true;
@@ -1786,7 +1883,7 @@ class PicMail {
       return true;
     }
     if (m.type === 'none') {
-      for (const id of Array.isArray(m.pics) ? m.pics : []) {
+      for (const id of (Array.isArray(m.pics) ? m.pics : []).filter(isPicId)) {
         const x = this.list.get((m.small ? 's' : 'b') + id);
         if (x && x.ok) x.ok('none');
       }
@@ -1815,16 +1912,15 @@ class PicMail {
     for (let i = 0; i < 600 && !this.stopped && !this.clear(); i++) await new Promise(ok => setTimeout(ok, 50));
   }
   async got(m) {
-    const x = this.list.get((m.small ? 's' : 'b') + m.id);
+    const x = isPicId(m.id) && this.list.get((m.small ? 's' : 'b') + m.id);
     if (!x || !x.ok) return;
     clearTimeout(x.timer);
-    const data = await toBuffer(m.data),
-      mime = data && data.byteLength <= PIC_BYTES ? mimeOf(data) : '';
-    const good = mime && (x.small || (await markOf(data)) === x.id),
+    const data = await toBuffer(m.data);
+    const good = data && isOurPic(data) && (x.small || (await markOf(data)) === x.id),
       how = good ? (await this.take({
         id: x.id,
         small: x.small,
-        mime,
+        mime: 'image/jpeg',
         data
       })) ? 'ok' : 'full' : 'bad';
     if (x.ok) x.ok(how);
@@ -2057,23 +2153,46 @@ const coverTitle = title => {
     size
   };
 };
-const isOut = d => !!(d && d.pub) && (d.status === 'submitted' || d.status === 'completed');
-const outWorks = db => db.filter(isOut).sort((a, b) => a.pub.at - b.pub.at);
-const publish = (d, now = Date.now()) => d.pub ? d : {
-  ...d,
-  pub: {
-    id: uuid(),
-    at: now
-  },
-  teacherAt: now
+const looks = new WeakMap();
+const lookKey = d => {
+  let k = looks.get(d);
+  if (!k) {
+    const s = JSON.stringify([d.title, d.name, d.content, (d.pics || []).map(p => [p.pic, p.words])]);
+    let a = 0xdeadbeef,
+      b = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      a = Math.imul(a ^ c, 2654435761);
+      b = Math.imul(b ^ c, 1597334677);
+    }
+    looks.set(d, k = `${s.length}-${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`);
+  }
+  return k;
 };
+const canPut = d => d.status === 'submitted' || d.status === 'completed';
+const shelfState = d => !d || !d.pub ? '' : !canPut(d) ? 'redo' : d.pub.seen === lookKey(d) ? 'out' : 'again';
+const isOut = d => shelfState(d) === 'out';
+const outWorks = db => db.filter(isOut).sort((a, b) => a.pub.at - b.pub.at);
+const publish = (d, now = Date.now()) => isOut(d) ? d : setPub(d, {
+  id: uuid(),
+  at: now,
+  ...d.pub,
+  seen: lookKey(d)
+}, now);
 const unpublish = ({
   pub,
   ...d
 }, now = Date.now()) => pub ? {
   ...d,
-  teacherAt: now
+  pubAt: now,
+  shelfAt: now
 } : d;
+const setPub = (d, pub, now = Date.now()) => ({
+  ...d,
+  pub,
+  pubAt: now,
+  shelfAt: now
+});
 const voicesOf = (d, names = true) => (d.voices || []).filter(v => v.ok).map(v => ({
   id: v.id,
   name: names ? v.name : '',
@@ -2107,7 +2226,7 @@ const tidyBook = raw => {
     id: str(raw.id, 60),
     title: str(raw.title, 200),
     name: str(raw.name, 60),
-    content: str(raw.content, 60000),
+    content: capText(raw.content),
     at: Number(raw.at) > 0 ? Number(raw.at) : 0,
     book: normalizeBook(raw.look) || undefined,
     pics: normalizePics(raw.pics),
@@ -2130,24 +2249,40 @@ const tidyCard = raw => {
   };
 };
 const SAY_EACH = 10;
+const flat = s => s.replace(/\s/g, '');
+const writerOf = (db, from, said) => {
+  const works = db.filter(d => d.clientId === from && flat(d.name)).sort((a, b) => (b.updatedTimestamp || 0) - (a.updatedTimestamp || 0)),
+    name = works.length ? works[0].name : str(said, 40);
+  const other = works.find(d => d.status !== 'draft' && flat(d.name) !== flat(name));
+  return {
+    name,
+    also: other ? other.name : ''
+  };
+};
 const addVoice = (d, {
   id,
   text,
   name,
+  also,
   from
 }, rule, now = Date.now()) => {
   const body = str(text, VOICE_MAX).trim(),
+    who = str(from, 60),
     list = d.voices || [],
-    mine = list.filter(v => v.from === from);
-  if (list.some(v => v.id === id)) return {
-    how: list.find(v => v.id === id).ok ? 'shown' : 'wait',
+    old = list.find(v => v.id === id);
+  if (old) return {
+    how: old.ok ? 'shown' : 'wait',
     d: null
   };
-  if (rule.say === 'off' || !body || !str(id, 60) || mine.length >= SAY_EACH) return {
+  if ((d.dropped || []).includes(id)) return {
+    how: 'gone',
+    d: null
+  };
+  if (rule.say === 'off' || !body || !str(id) || id.length > 60 || list.length >= VOICES_MAX || list.filter(v => v.from === who).length >= SAY_EACH) return {
     how: 'no',
     d: null
   };
-  const ok = rule.say === 'now';
+  const ok = rule.say === 'now' && !also;
   return {
     how: ok ? 'shown' : 'wait',
     d: {
@@ -2155,12 +2290,13 @@ const addVoice = (d, {
       voices: normalizeVoices([...list, {
         id,
         name: str(name, 40),
+        also,
         text: body,
         at: now,
         ok,
-        from
+        from: who
       }]),
-      teacherAt: now
+      shelfAt: now
     }
   };
 };
@@ -2170,21 +2306,72 @@ const showVoice = (d, id, now = Date.now()) => ({
     ...v,
     ok: true
   } : v),
-  teacherAt: now
+  shelfAt: now
 });
 const dropVoice = (d, id, now = Date.now()) => ({
   ...d,
   voices: (d.voices || []).filter(v => v.id !== id),
-  teacherAt: now
+  dropped: normalizeDropped([...(d.dropped || []), id]),
+  shelfAt: now
+});
+const undropVoice = (d, v, now = Date.now()) => ({
+  ...d,
+  voices: normalizeVoices([...(d.voices || []), v].sort((a, b) => a.at - b.at)),
+  dropped: (d.dropped || []).filter(id => id !== v.id),
+  shelfAt: now
 });
 const waitingVoices = db => db.flatMap(d => (d.voices || []).filter(v => !v.ok).map(v => ({
   d,
   v
 }))).sort((a, b) => a.v.at - b.v.at);
-const withOpenVoices = (d, names = true) => d.voices ? {
+const withOpenVoices = ({
+  dropped,
+  pubAt,
+  ...d
+}, names = true) => d.voices ? {
   ...d,
   voices: voicesOf(d, names)
 } : d;
+const shelfPart = ({
+  pub,
+  pubAt,
+  voices,
+  dropped,
+  shelfAt
+}) => ({
+  pub,
+  pubAt,
+  voices,
+  dropped,
+  shelfAt
+});
+const laterShelf = (a, b) => (b.shelfAt || 0) > (a.shelfAt || 0) ? {
+  ...shelfPart(b),
+  voices: b.voices || a.voices
+} : null;
+const bothShelves = (a, b) => {
+  const dropped = normalizeDropped([...(a.dropped || []), ...(b.dropped || [])]),
+    gone = new Set(dropped),
+    map = new Map(),
+    when = d => d.pubAt || (d.pub ? d.pub.at : 0),
+    p = when(b) > when(a) ? b : a;
+  for (const v of [...(a.voices || []), ...(b.voices || [])]) {
+    const w = map.get(v.id);
+    if (!gone.has(v.id)) map.set(v.id, w ? {
+      ...w,
+      ok: w.ok || v.ok
+    } : v);
+  }
+  const voices = a.voices || b.voices ? normalizeVoices(Array.from(map.values()).sort((x, y) => x.at - y.at)) : undefined,
+    same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  return p === a && same(voices, a.voices) && same(dropped, a.dropped || []) ? null : {
+    pub: p.pub,
+    pubAt: p.pubAt,
+    voices,
+    dropped: dropped.length ? dropped : undefined,
+    shelfAt: Math.max(a.shelfAt || 0, b.shelfAt || 0) || undefined
+  };
+};
 const picIdsOf = (...works) => Array.from(new Set(works.flatMap(d => (d && d.pics || []).map(p => p.pic))));
 const PACK_APP = 'shuppan-pro';
 const toBase64 = data => {
@@ -2356,7 +2543,15 @@ const WORKS = [['見本 さくら', 'れい2年1組', 'あさがおの め', '�
   pics: [['reading', 1, 'm', 'rectangle', 'ひらいた本と ハート']],
   voices: [['見本 はると', '一人一人の顔を見るところが、すてきだと思いました。', true]]
 }]];
-const sampleDrafts = (pics = {}, now = Date.now()) => WORKS.map(([name, klass, title, content, x], i) => normalizeDraft({
+const onShelf = (d, at) => ({
+  ...d,
+  pub: {
+    id: `book-${d.id}`,
+    at,
+    seen: lookKey(d)
+  }
+});
+const sampleDrafts = (pics = {}, now = Date.now()) => WORKS.map(([name, klass, title, content, x], i) => [x.out, normalizeDraft({
   id: `sample-${i + 1}`,
   name,
   class: klass,
@@ -2373,10 +2568,6 @@ const sampleDrafts = (pics = {}, now = Date.now()) => WORKS.map(([name, klass, t
     shape,
     words
   })),
-  pub: x.out ? {
-    id: `sample-book-${i + 1}`,
-    at: now - 1000 + x.out
-  } : undefined,
   voices: (x.voices || []).map(([who, text, ok], n) => ({
     id: `sample-voice-${i}-${n}`,
     name: who,
@@ -2390,7 +2581,7 @@ const sampleDrafts = (pics = {}, now = Date.now()) => WORKS.map(([name, klass, t
   } : {}),
   updatedAt: new Date(now - i * 60000).toLocaleString('ja-JP'),
   updatedTimestamp: now - (i + 2) * 60000
-}));
+})]).map(([out, d]) => out ? onShelf(d, now - 1000 + out) : d);
 const {
   useState,
   useEffect,
@@ -2714,6 +2905,48 @@ const Toast = ({
     className: "bi bi-x-lg",
     "aria-hidden": "true"
   }))));
+};
+class Guard extends React.Component {
+  constructor(p) {
+    super(p);
+    this.state = {
+      bad: false
+    };
+  }
+  static getDerivedStateFromError() {
+    return {
+      bad: true
+    };
+  }
+  render() {
+    return this.state.bad ? this.props.instead : this.props.children;
+  }
+}
+const Broken = ({
+  kid,
+  keep
+}) => {
+  const t = kid ? furi : plainText;
+  return React.createElement("div", {
+    role: "alert",
+    className: "flex-1 flex"
+  }, React.createElement("div", {
+    className: "m-auto max-w-md p-6 text-center"
+  }, React.createElement("i", {
+    className: "bi bi-exclamation-triangle-fill text-5xl text-amber-700",
+    "aria-hidden": "true"
+  }), React.createElement("p", {
+    className: "mt-3 text-lg font-bold text-slate-900 leading-loose"
+  }, t('{画面|がめん}を うまく 出せませんでした。{作品|さくひん}は、この{端末|たんまつ}に のこっています。')), React.createElement("div", {
+    className: "mt-4 flex flex-wrap justify-center gap-2"
+  }, React.createElement(Btn, {
+    tone: "dark",
+    icon: "bi-arrow-clockwise",
+    onClick: () => window.location.reload()
+  }, t('{開|ひら}き{直|なお}す')), React.createElement(Btn, {
+    icon: "bi-download",
+    onClick: keep
+  }, t('{作品|さくひん}を ファイルに する')))));
 };
 const FullBar = ({
   text,
@@ -3673,10 +3906,9 @@ const openPacks = async files => {
       id,
       data
     }) => {
-      const mime = data.byteLength <= PIC_BYTES ? mimeOf(data) : '';
-      if (isPicId(id) && mime && (await markOf(data)) === id && !(await PICS.add({
+      if (isPicId(id) && isOurPic(data) && (await markOf(data)) === id && !(await PICS.add({
         id,
-        mime,
+        mime: 'image/jpeg',
         data
       }))) full = true;
     };
@@ -4949,6 +5181,7 @@ const PlanPanel = ({
 }, furi(name), React.createElement("textarea", {
   rows: 2,
   readOnly: locked,
+  maxLength: 2000,
   value: memo[k],
   onChange: e => onChange({
     ...memo,
@@ -4993,6 +5226,7 @@ const WordPanel = ({
 };
 const CheckPanel = ({
   draft,
+  checks,
   hints,
   state,
   at,
@@ -5032,7 +5266,7 @@ const CheckPanel = ({
 }, React.createElement("input", {
   type: "checkbox",
   disabled: locked,
-  checked: draft.checks.includes(id),
+  checked: checks.includes(id),
   onChange: e => onCheck(id, e.target.checked),
   className: "w-6 h-6 accent-emerald-700 shrink-0"
 }), React.createElement("span", {
@@ -5169,15 +5403,16 @@ const BookPanel = ({
     p = pics.find(x => x.id === on),
     file = useRef(null),
     room = PIC_MAX - pics.length;
-  const set = patch => onPics(pics.map(x => x.id === on ? {
-    ...x,
-    ...patch
-  } : x));
-  const page = p ? book.placed[p.id] : 0,
+  const set = patch => onPics(list => list.map(x => x.id === on ? {
+      ...x,
+      ...patch
+    } : x)),
+    where = x => book.placed[x.id] || x.page;
+  const page = p ? where(p) : 0,
     last = book.pages[book.pages.length - 2],
     alone = p && last.no === page && last.pics.length === 1 && !last.lines.length;
   const drop = () => {
-    onPics(pics.filter(x => x.id !== on));
+    onPics(list => list.filter(x => x.id !== on));
     onPick(null);
   };
   return React.createElement("div", {
@@ -5224,7 +5459,7 @@ const BookPanel = ({
   }, React.createElement("button", {
     type: "button",
     "aria-pressed": x.id === on,
-    "aria-label": `${pageName(book.placed[x.id])}の さし絵${x.words ? `「${x.words}」` : ''}を えらぶ`,
+    "aria-label": `${pageName(where(x))}の さし絵${x.words ? `「${x.words}」` : ''}を えらぶ`,
     onClick: () => onPick(x.id === on ? null : x.id),
     className: `block w-[72px] p-1 rounded-xl border-2 ${x.id === on ? 'border-orange-700 bg-orange-50' : 'border-slate-300 bg-white'}`
   }, React.createElement(Pic, {
@@ -5236,7 +5471,7 @@ const BookPanel = ({
     }
   }), React.createElement("span", {
     className: "block mt-0.5 text-xs font-bold text-slate-800"
-  }, pageName(book.placed[x.id])))))), p ? React.createElement("div", {
+  }, pageName(where(x))))))), p ? React.createElement("div", {
     className: "p-2.5 rounded-xl border-2 border-orange-700 bg-white space-y-2"
   }, React.createElement("div", {
     className: "flex items-center gap-1.5",
@@ -5778,7 +6013,7 @@ const StudentApp = ({
   };
   const edit = patch => {
     const d = now.current.draft;
-    if (isLocked(d) || sending) return;
+    if (isLocked(d) || busy.current) return;
     put({
       draft: {
         ...d,
@@ -5791,8 +6026,9 @@ const StudentApp = ({
     clearTimeout(timer.current);
     timer.current = setTimeout(commit, Math.min(600, Math.max(0, dirtyAt.current + 4000 - Date.now())));
   };
-  const write = content => {
-    const before = now.current.draft.content,
+  const write = (text, more) => {
+    const content = capText(text),
+      before = now.current.draft.content,
       p = past.current,
       t = Date.now(),
       last = p.back[p.back.length - 1];
@@ -5804,7 +6040,8 @@ const StudentApp = ({
     p.fwd = [];
     if (before.length - content.length >= 30) remember(before);
     edit({
-      content
+      content,
+      ...more
     });
   };
   const step = (from, to) => {
@@ -5911,17 +6148,43 @@ const StudentApp = ({
     });
     setTimeout(() => titleBox.current && titleBox.current.focus(), 50);
   };
+  const revert = (id, run) => {
+    if (now.current.draft.id !== id) {
+      const d = now.current.list.find(x => x.id === id && !x.deletedAt);
+      if (!d) return;
+      openWork(d);
+    }
+    if (isLocked(now.current.draft) || busy.current) toast('いまは {直|なお}せないので、もどせませんでした', 'info');else run(now.current.draft);
+  };
+  const alter = (id, make) => {
+    const mine = now.current.draft.id === id,
+      d = mine ? now.current.draft : now.current.list.find(x => x.id === id && !x.deletedAt),
+      patch = d && !isLocked(d) && !(mine && busy.current) && make(d);
+    if (!patch) return false;
+    if (mine) edit(patch);else {
+      put({
+        list: upsert(now.current.list, {
+          ...d,
+          ...patch,
+          ...stampTime()
+        })
+      });
+      store();
+    }
+    return true;
+  };
+  const twinOf = d => normalizeDraft({
+    id: uuid(),
+    title: d.title,
+    class: d.class,
+    name: d.name,
+    content: d.content,
+    memo: d.memo,
+    pics: d.pics,
+    book: d.book
+  });
   const copy = d => {
-    const c = normalizeDraft({
-      id: uuid(),
-      title: d.title,
-      class: d.class,
-      name: d.name,
-      content: d.content,
-      memo: d.memo,
-      pics: d.pics,
-      book: d.book
-    });
+    const c = twinOf(d);
     show(c);
     put({
       saved: false
@@ -5971,7 +6234,12 @@ const StudentApp = ({
     });
     store();
   };
+  const picsComing = () => {
+    if (picBusy) toast('さし{絵|え}を {入|い}れている とちゅうです。おわってから、もう一度 おしてください。', 'info');
+    return picBusy;
+  };
   const exportWork = async d => {
+    if (picsComing()) return;
     const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, {
       kind: 'work'
     }, {
@@ -5992,7 +6260,7 @@ const StudentApp = ({
       tell('{学級文庫|がっきゅうぶんこ}を {入|い}れました。ネットが なくても {読|よ}めます。');
     } else if (how.includes('full')) toast('この{端末|たんまつ}が いっぱいで、{学級文庫|がっきゅうぶんこ}を しまえませんでした', 'error');
     if (how.some(x => x !== 'none') && packs.length === shelfs.length) return;
-    const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(normalizeDraft(d)));
+    const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(admitDraft(d)));
     if (!works.length) {
       toast('この ファイルは {開|ひら}けませんでした', 'error');
       return;
@@ -6002,7 +6270,8 @@ const StudentApp = ({
       done = [],
       kept = [],
       undo = [];
-    let list = now.current.list;
+    let list = now.current.list,
+      binned = false;
     for (const w of works) {
       const d = w.status === 'submitted' ? {
           ...w,
@@ -6016,9 +6285,18 @@ const StudentApp = ({
         name: from.name
       } : d;
       if (x === mine && !mine.deletedAt) kept.push(d);
-      if (mine && x.content !== mine.content) {
-        remember(mine.content, mine.id);
+      if (mine && !sameWork(x, mine, OWN_KEYS)) {
+        if (x.content !== mine.content) remember(mine.content, mine.id);
         undo.push(mine);
+        const have = new Set(picIdsOf(x));
+        if (picIdsOf(mine).some(id => !have.has(id))) {
+          binned = true;
+          list = [{
+            ...twinOf(mine),
+            updatedTimestamp: mine.updatedTimestamp,
+            deletedAt: Date.now()
+          }, ...list];
+        }
       }
       const next = {
         ...x,
@@ -6038,11 +6316,9 @@ const StudentApp = ({
         const w = kept[0];
         copy(w);
       }
-    });else if (undo.length) tell('ファイルの 文に しました。この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。', 'success', works.length === 1 ? {
+    });else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${binned ? 'この{端末|たんまつ}に あった ほうは、ごみ{箱|ばこ}に あります。' : undo.some(d => d.content !== list.find(x => x.id === d.id).content) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success', works.length === 1 ? {
       label: 'もどす',
-      run: () => {
-        write(undo[0].content);
-      }
+      run: () => revert(undo[0].id, () => write(undo[0].content, Object.fromEntries(OWN_KEYS.map(k => [k, undo[0][k]]))))
     } : undefined);else tell(works.length > 1 ? `${works.length}こ {読|よ}みこみました。` : '{読|よ}みこみました。');
   };
   const isMine = id => [now.current.draft, ...now.current.list].some(d => (d.pics || NONE).some(p => p.pic === id));
@@ -6087,7 +6363,8 @@ const StudentApp = ({
     };
   }, []);
   const takeReturn = raw => {
-    const theirs = withReturnTime(normalizeDraft(guest.v < 2 ? {
+    if (!raw || typeof raw !== 'object' || !str(raw.id)) return;
+    const theirs = withReturnTime(admitDraft(guest.v < 2 ? {
         ...raw,
         returnedAt: undefined,
         teacherAt: undefined
@@ -6157,7 +6434,7 @@ const StudentApp = ({
     },
     onMessage: m => {
       if (mail.receive(m) || lib.receive(m)) return;
-      if (m.type === 'return') takeReturn(m.data);else if (m.type === 'room') {
+      if (m.type === 'return') takeReturn(m.data);else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');else if (m.type === 'room') {
         setKlass(normalizeClassInfo(m));
         if (m.hi) {
           if (waiting.current) waiting.current.again();else sendLive();
@@ -6245,7 +6522,8 @@ const StudentApp = ({
     }
     const active = now.current.draft.id === d.id,
       cur = (active ? now.current.draft : now.current.list.find(x => x.id === d.id)) || d;
-    if (cur.content === d.content) {
+    const same = sameWork(cur, d, OWN_KEYS);
+    if (same) {
       const done = {
         ...cur,
         status: 'submitted',
@@ -6263,9 +6541,10 @@ const StudentApp = ({
       store();
     }
     remember(d.content, d.id);
-    if (picLost.current) toast(`作文は とどきました。さし{絵|え}が ${picLost.current}まい まだなので、もう少し このまま つないでおいてください。`, 'info');else toast('{先生|せんせい}に とどきました！');
+    if (!same) toast('おくっている あいだに、べつの ところで {書|か}きかわりました。もう一度「{提出|ていしゅつ}する」を おしてください。', 'info');else if (picLost.current) toast(`作文は とどきました。さし{絵|え}が ${picLost.current}まい まだなので、もう少し このまま つないでおいてください。`, 'info');else toast('{先生|せんせい}に とどきました！');
   };
   const submit = async () => {
+    if (picsComing()) return;
     commit();
     const d = now.current.draft;
     if (!d.name.trim()) {
@@ -6347,23 +6626,26 @@ const StudentApp = ({
     card = panel === 'check' || panel === 'marks' ? seen[Math.min(at, seen.length - 1)] : null;
   const lit = card && card.kind !== 'note' ? card : null;
   const fixMark = m => {
-    const mark = done => {
-      const d = now.current.draft,
-        pc = parseCorrectionData(d.correction, d.content);
-      edit({
-        correction: JSON.stringify({
-          baseText: pc.baseText,
-          items: pc.items.map(x => x.id === m.id ? {
-            ...x,
-            status: done ? 'resolved' : 'active'
-          } : x)
-        })
-      });
-    };
+    const {
+        id
+      } = now.current.draft,
+      mark = done => {
+        const d = now.current.draft,
+          pc = parseCorrectionData(d.correction, d.content);
+        edit({
+          correction: JSON.stringify({
+            baseText: pc.baseText,
+            items: pc.items.map(x => x.id === m.id ? {
+              ...x,
+              status: done ? 'resolved' : 'active'
+            } : x)
+          })
+        });
+      };
     mark(true);
     toast(todo > 1 ? '「なおした」に しました' : 'ぜんぶ 見ました！ もう一度 {提出|ていしゅつ}しましょう。', 'success', {
       label: 'もどす',
-      run: () => mark(false)
+      run: () => revert(id, () => mark(false))
     });
   };
   const goMark = m => {
@@ -6391,6 +6673,7 @@ const StudentApp = ({
     const id = now.current.draft.id,
       free = PIC_MAX - (now.current.draft.pics || NONE).length;
     let bad = 0,
+      late = 0,
       full = false,
       first = null;
     setPicBusy(true);
@@ -6406,46 +6689,56 @@ const StudentApp = ({
         full = true;
         break;
       }
-      const d = now.current.draft;
-      if (d.id !== id || isLocked(d)) break;
-      const pics = d.pics || NONE,
-        b = makeBook(d),
-        text = b.pages.filter(p => p.kind === 'text'),
-        here = b.pages[bookAt],
-        free1 = !pics.some(p => p.page === 1);
-      const page = free1 ? 1 : here && here.kind === 'text' && !here.pics.length ? here.no : (text.find(p => !p.pics.length) || {
+      const one = {
+        id: uuid(),
+        pic: r.id,
+        page: 1,
+        size: 'm',
+        shape: 'rectangle',
+        words: '',
+        w: r.w,
+        h: r.h
+      };
+      const added = alter(id, d => {
+        const pics = d.pics || NONE,
+          b = makeBook(d),
+          text = b.pages.filter(p => p.kind === 'text'),
+          here = now.current.draft.id === id && b.pages[bookAt];
+        const page = !pics.some(p => p.page === 1) ? 1 : here && here.kind === 'text' && !here.pics.length ? here.no : (text.find(p => !p.pics.length) || {
           no: text.length + 2
-        }).no,
-        one = {
-          id: uuid(),
-          pic: r.id,
-          page,
-          size: 'm',
-          shape: 'rectangle',
-          words: '',
-          w: r.w,
-          h: r.h
-        };
-      edit({
-        pics: [...pics, one]
+        }).no;
+        return pics.length < PIC_MAX ? {
+          pics: [...pics, {
+            ...one,
+            page
+          }]
+        } : null;
       });
-      first = first || one.id;
+      if (added) first = first || one.id;else late++;
     }
     setPicBusy(false);
-    if (first) setPicOn(first);
+    if (first && now.current.draft.id === id) setPicOn(first);
     if (!/firefox/i.test(navigator.userAgent) && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    if (full) toast('この{端末|たんまつ}が いっぱいで、{絵|え}を しまえませんでした。いらない {作品|さくひん}を へらしてください。', 'error');else if (bad) toast(`${bad}まいは、{開|ひら}けない {絵|え}でした。べつの {絵|え}で ためしてください。`, 'error');else if (files.length > free) toast(`さし{絵|え}は、1つの {作品|さくひん}に ${PIC_MAX}まいまでです`, 'info');
+    if (full) toast('この{端末|たんまつ}が いっぱいで、{絵|え}を しまえませんでした。いらない {作品|さくひん}を へらしてください。', 'error');else if (late) toast(`さし{絵|え}が ${late}まい {入|はい}りませんでした。もう一度 えらんでください。`, 'error');else if (bad) toast(`${bad}まいは、{開|ひら}けない {絵|え}でした。べつの {絵|え}で ためしてください。`, 'error');else if (files.length > free) toast(`さし{絵|え}は、1つの {作品|さくひん}に ${PIC_MAX}まいまでです`, 'info');
   };
-  const setPics = pics => {
-    const before = now.current.draft.pics || NONE,
-      gone = before.length > pics.length;
+  const setPics = make => {
+    const {
+        id,
+        pics = NONE
+      } = now.current.draft,
+      next = make(pics),
+      gone = pics.find(p => !next.some(x => x.id === p.id)),
+      place = pics.indexOf(gone);
     edit({
-      pics: pics.length ? pics : undefined
+      pics: next.length ? next : undefined
     });
     if (gone) toast('さし{絵|え}を けしました', 'success', {
       label: 'もどす',
-      run: () => edit({
-        pics: before
+      run: () => revert(id, d => {
+        const rest = (d.pics || NONE).filter(p => p.id !== gone.id);
+        if (rest.length >= PIC_MAX) toast(`さし{絵|え}は、1つの {作品|さくひん}に ${PIC_MAX}まいまでです`, 'info');else edit({
+          pics: [...rest.slice(0, place), gone, ...rest.slice(place)]
+        });
       })
     });
   };
@@ -6732,6 +7025,7 @@ const StudentApp = ({
       onClose: () => setPanel(null)
     }, React.createElement(CheckPanel, {
       draft: shown,
+      checks: draft.checks,
       hints: hints,
       state: rules.state,
       at: at,
@@ -6753,7 +7047,7 @@ const StudentApp = ({
         setPicOn(null);
       }
     }, React.createElement(BookPanel, {
-      draft: shown,
+      draft: draft,
       book: book,
       on: picOn,
       onPick: setPicOn,
@@ -6898,6 +7192,7 @@ const StudentApp = ({
     ref: titleBox,
     type: "text",
     readOnly: locked,
+    maxLength: 200,
     value: draft.title,
     onChange: e => edit({
       title: e.target.value
@@ -6917,6 +7212,7 @@ const StudentApp = ({
   }, React.createElement("input", {
     type: "text",
     readOnly: locked,
+    maxLength: 60,
     value: draft.class,
     onChange: e => edit({
       class: e.target.value
@@ -6929,6 +7225,7 @@ const StudentApp = ({
     ref: nameBox,
     type: "text",
     readOnly: locked,
+    maxLength: 60,
     value: draft.name,
     onChange: e => edit({
       name: e.target.value
@@ -7596,6 +7893,7 @@ const ShelfDesk = ({
   works,
   ready,
   hold,
+  again,
   waiting,
   isOn,
   rule,
@@ -7714,7 +8012,12 @@ const ShelfDesk = ({
     className: "block text-slate-900 leading-relaxed whitespace-pre-line break-words"
   }, v.text), React.createElement("span", {
     className: "block text-sm text-slate-600"
-  }, v.name || '名前なし', " \u2192 ", d.name || '名前なし', "\u300C", d.title || '無題', "\u300D\u3000", ago(v.at))), React.createElement("div", {
+  }, v.name || '名前なし', " \u2192 ", d.name || '名前なし', "\u300C", d.title || '無題', "\u300D\u3000", ago(v.at)), v.also && React.createElement("span", {
+    className: "block text-sm font-bold text-rose-800"
+  }, React.createElement("i", {
+    className: "bi bi-exclamation-circle mr-1",
+    "aria-hidden": "true"
+  }), "\u3053\u306E\u7AEF\u672B\u304B\u3089\u306F\u3001\u300C", v.also, "\u300D\u306E\u4F5C\u54C1\u3082\u63D0\u51FA\u3055\u308C\u3066\u3044\u307E\u3059")), React.createElement("div", {
     className: "flex gap-2 ml-auto"
   }, React.createElement(Btn, {
     tone: "danger",
@@ -7728,7 +8031,32 @@ const ShelfDesk = ({
       d,
       v
     }])
-  }, "\u51FA\u3059")))))), ready.length > 0 && React.createElement("section", {
+  }, "\u51FA\u3059")))))), again.length > 0 && React.createElement("section", {
+    className: "p-4 rounded-2xl border-2 border-amber-400 bg-amber-50"
+  }, React.createElement(Head, null, React.createElement("i", {
+    className: "bi bi-arrow-clockwise mr-2 text-amber-800",
+    "aria-hidden": "true"
+  }), "\u51FA\u3057\u305F\u3042\u3068\u3067\u66F8\u304D\u76F4\u3055\u308C\u305F\u4F5C\u54C1 ", again.length), React.createElement("p", {
+    className: "mt-1 text-sm text-slate-800 leading-relaxed"
+  }, "\u4E2D\u8EAB\u3092\u898B\u3066\u300C\u51FA\u3057\u76F4\u3059\u300D\u304B\u300C\u5B8C\u4E86\u300D\u306B\u3059\u308B\u307E\u3067\u3001\u5150\u7AE5\u306B\u306F\u898B\u3048\u307E\u305B\u3093\u3002"), React.createElement("ul", {
+    className: "mt-2 space-y-2"
+  }, again.map(d => React.createElement("li", {
+    key: d.id,
+    className: "flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-slate-300 bg-white"
+  }, React.createElement("p", {
+    className: "flex-[1_1_12rem] min-w-0 text-slate-900 break-words"
+  }, d.name || '名前なし', "\u300C", d.title || '無題', "\u300D"), React.createElement("div", {
+    className: "flex gap-2 ml-auto"
+  }, React.createElement(Btn, {
+    icon: "bi-book",
+    label: `「${d.title || '無題'}」を読む`,
+    onClick: () => onRead(d)
+  }, "\u8AAD\u3080"), React.createElement(Btn, {
+    tone: "good",
+    icon: "bi-arrow-clockwise",
+    label: `「${d.title || '無題'}」を出し直す`,
+    onClick: () => onPut([d])
+  }, "\u51FA\u3057\u76F4\u3059")))))), ready.length > 0 && React.createElement("section", {
     className: "p-4 rounded-2xl border border-slate-300 bg-white flex flex-wrap items-center gap-3"
   }, React.createElement("p", {
     className: "flex-[1_1_16rem] text-slate-800 leading-relaxed"
@@ -7740,7 +8068,7 @@ const ShelfDesk = ({
     onClick: () => onPut(ready)
   }, "\u307E\u3068\u3081\u3066 \u672C\u3060\u306A\u306B \u51FA\u3059")), React.createElement("section", null, React.createElement(Head, null, "\u51FA\u3057\u3066\u3044\u308B\u672C ", works.length, "\u3055\u3064"), hold.length > 0 && React.createElement("p", {
     className: "mt-1 text-sm text-slate-700"
-  }, hold.map(d => `${d.name || '名前なし'}「${d.title || '無題'}」`).join('、'), "\u306F\u3001\u66F8\u304D\u76F4\u3057\u4E2D\u306A\u306E\u3067\u3001\u3044\u307E\u306F\u898B\u3048\u307E\u305B\u3093\u3002\u51FA\u3057\u76F4\u3059\u3068\u3001\u307E\u305F\u898B\u3048\u307E\u3059\u3002"), works.length ? React.createElement("div", {
+  }, hold.map(d => `${d.name || '名前なし'}「${d.title || '無題'}」`).join('、'), "\u306F\u3001\u66F8\u304D\u76F4\u3057\u4E2D\u306A\u306E\u3067\u3001\u3044\u307E\u306F\u898B\u3048\u307E\u305B\u3093\u3002"), works.length ? React.createElement("div", {
     className: "mt-3"
   }, React.createElement(BookGrid, {
     cards: works.map(d => ({
@@ -7776,7 +8104,7 @@ const ShelfDesk = ({
     checked: names,
     onChange: e => setNames(e.target.checked),
     className: "w-6 h-6 accent-emerald-700 shrink-0"
-  }), "\u540D\u524D\u3092\u5165\u308C\u308B"), React.createElement("label", {
+  }), "\u540D\u524D\u3068\u5B66\u7D1A\u3092\u5165\u308C\u308B"), React.createElement("label", {
     className: "flex items-center gap-3 min-h-[48px] font-bold text-slate-900 cursor-pointer"
   }, React.createElement("input", {
     type: "checkbox",
@@ -8250,6 +8578,13 @@ const SORTS = {
 };
 const LISTS = [['submitted', '提出', 'まだ提出はありません'], ['rework', '再提出', '再提出で返した作品はありません'], ['completed', '完了', '完了にした作品はありません'], ['draft', '書いている', 'いま書いている作品はありません。つながった児童の作品は、書いている途中から見られます。'], ['all', 'すべて', 'まだ作品はありません']];
 const listOf = d => d.status === 'returned' ? 'rework' : d.status;
+const EACH_MAX = 1000000;
+const tooMuch = (list, d) => JSON.stringify([d, ...list.filter(x => x.clientId === d.clientId && x.id !== d.id)]).length > EACH_MAX;
+const SHELF_LOOK = {
+  out: ['本だなに出しています', 'text-emerald-700'],
+  redo: ['本だな（書き直し中）', 'text-slate-500'],
+  again: ['本だな（出したあとで書き直された）', 'text-amber-700']
+};
 const TeacherApp = ({
   hidden,
   settings,
@@ -8259,7 +8594,7 @@ const TeacherApp = ({
   printTarget,
   goStudent
 }) => {
-  const [shelf] = useState(() => new Shelf(TEACHER_DB_KEY, withTeacherTime));
+  const [shelf] = useState(() => new Shelf(TEACHER_DB_KEY, withTeacherTime, joinDesk));
   const [s, put, now] = useBox(() => ({
     db: shelf.load().filter(d => d.status !== 'draft' || hasWriting(d)),
     full: false
@@ -8361,6 +8696,7 @@ const TeacherApp = ({
       m = new PicMail({
         asks: asks.current,
         gives: gives.current,
+        lanes: 2,
         send: x => host.send(key, x),
         clear: () => lineClear((host.guests.get(key) || {}).conn),
         give: (id, small) => !mayGive(key, id) ? null : small ? PICS.smallOf(id) : PICS.get(id),
@@ -8394,6 +8730,7 @@ const TeacherApp = ({
         at: o.at,
         lost: o.lost
       });
+      if (!o.full && o.lost) later(o.key, o.id);
       if (o.full) toast('この端末がいっぱいで、絵をしまえませんでした。作品をへらしてください。', 'error');
     } else host.send(o.key, {
       type: 'part',
@@ -8406,6 +8743,14 @@ const TeacherApp = ({
     if (ids.length) mailOf(key).need(ids);
     return ids;
   };
+  const later = (key, id, turn = 1) => setTimeout(async () => {
+    const d = host.has(key) && now.current.db.find(x => (x.sourceId || x.id) === id && x.clientId === key);
+    if (!d) return;
+    if (!(await wantPics(key, d)).length) host.send(key, {
+      type: 'pics',
+      id
+    });else if (turn < 15) later(key, id, turn + 1);
+  }, 20000);
   useEffect(() => {
     const t = setInterval(() => {
       for (const o of owed.current.values()) host.send(o.key, {
@@ -8477,30 +8822,25 @@ const TeacherApp = ({
       run: () => {
         const d2 = get(d.id);
         if (d2) {
-          setOne({
-            ...d2,
-            voices: normalizeVoices([...(d2.voices || []), v]),
-            teacherAt: Date.now()
-          });
+          setOne(undropVoice(d2, v));
           spread(get(d.id));
         }
       }
     });
   };
-  const putOut = (list, on1 = true) => {
+  const putOut = (all, on1 = true) => {
+    const list = on1 ? all.filter(d => canPut(d) && !isOut(d)) : all.filter(d => d.pub),
+      skipped = on1 ? all.filter(d => !canPut(d)).length : 0;
+    if (!list.length) return;
     const was = new Map(list.map(d => [d.id, d.pub]));
     const change = make => {
       setDb(now.current.db.map(d => was.has(d.id) ? make(d) : d));
       for (const d of now.current.db) if (was.has(d.id)) tell(d);
     };
     change(on1 ? d => publish(d) : d => unpublish(d));
-    toast(`${list.length > 1 ? `${list.length}件を` : `「${list[0].title || '無題'}」を`}本だな${on1 ? 'に出しました' : 'からはずしました'}${on1 && !isOn ? '。「本だな」を ひらくと、児童が読めます' : ''}`, 'success', {
+    toast(`${list.length > 1 ? `${list.length}件を` : `「${list[0].title || '無題'}」を`}本だな${on1 ? 'に出しました' : 'からはずしました'}${skipped ? `。書いている途中の ${skipped}件は、出していません` : ''}${on1 && !isOn ? '。「本だな」を ひらくと、児童が読めます' : ''}`, 'success', {
       label: 'もどす',
-      run: () => change(d => ({
-        ...d,
-        pub: was.get(d.id),
-        teacherAt: Date.now()
-      }))
+      run: () => change(d => setPub(d, was.get(d.id)))
     });
   };
   const switchShelf = () => {
@@ -8518,7 +8858,7 @@ const TeacherApp = ({
     save(LIBRARY_KEY, next);
   };
   const makeLibrary = async (works, names, talk) => {
-    const klassName = works.map(d => d.class.trim()).find(Boolean) || '',
+    const klassName = names && works.map(d => d.class.trim()).find(Boolean) || '',
       title = `${klassName ? `${klassName}の ` : ''}学級文庫`;
     const lost = await savePack(`学級文庫_${klassName ? `${klassName}_` : ''}${today()}.json`, {
       kind: 'library',
@@ -8540,20 +8880,26 @@ const TeacherApp = ({
   const takeIn = (drafts, soon) => {
     let list = now.current.db;
     const came = [];
+    let over = null;
     for (const x of drafts) {
       const d = claim(list, x),
         mine = list.find(y => y.id === d.id);
       if (!mine && d.status === 'draft' && !hasWriting(d) && !d.name) continue;
       const next = fromStudent(mine, d);
+      if (next === mine) continue;
+      if (tooMuch(list, next)) {
+        over = next;
+        continue;
+      }
       if (next.status === 'submitted' && (!mine || mine.status !== 'submitted')) came.push(next);
       list = upsert(list, next);
     }
     const ok = setDb(list, soon);
-    if (came.length) toast(`${came[0].name || '名前なし'}さんの「${came[0].title || '無題'}」が届きました${ok ? '' : 'が、この端末にしまえていません'}`, ok ? 'success' : 'error', hidden ? undefined : {
+    if (over) toast(`${over.name || '名前なし'}さんの端末の作品が多すぎて、「${over.title || '無題'}」を受けとれませんでした。その端末のいらない作品を、一覧から消してください。`, 'error');else if (came.length) toast(`${came[0].name || '名前なし'}さんの「${came[0].title || '無題'}」が届きました${ok ? '' : 'が、この端末にしまえていません'}`, ok ? 'success' : 'error', hidden ? undefined : {
       label: '見る',
       run: () => choose(came[0].id)
     });
-    return ok;
+    return ok && !over;
   };
   const drain = () => {
     clearTimeout(inTimer.current);
@@ -8596,12 +8942,11 @@ const TeacherApp = ({
     },
     onMessage: (m, g) => {
       if (mailOf(g.key).receive(m)) return;
-      if (m.type === 'submission' && m.data && typeof m.data === 'object') {
+      if (m.type === 'submission' && m.data && str(m.data.id)) {
         const d = {
-          ...normalizeDraft(m.data),
+          ...admitWork(m.data),
           clientId: g.key
         };
-        delete d.peerId;
         if (d.status !== 'submitted') {
           inbox.current.push(d);
           if (!inTimer.current) inTimer.current = setTimeout(drain, 250);
@@ -8662,11 +9007,10 @@ const TeacherApp = ({
           });
           return;
         }
-        const own = now.current.db.filter(x => x.clientId === g.key && x.name.trim()).sort((a, b) => (b.updatedTimestamp || 0) - (a.updatedTimestamp || 0))[0];
         const r = addVoice(d, {
           id: m.id,
           text: m.text,
-          name: own ? own.name : m.name,
+          ...writerOf(now.current.db, g.key, m.name),
           from: g.key
         }, rule);
         if (r.d) {
@@ -8905,14 +9249,20 @@ const TeacherApp = ({
     });
   };
   const give = (ids, status) => {
-    let near = 0;
-    const list = now.current.db.map(d => ids.includes(d.id) ? giveBack(d, status, marksOf(d)) : d);
+    let near = 0,
+      shown = 0;
+    const list = now.current.db.map(d => {
+      if (!ids.includes(d.id)) return d;
+      const x = giveBack(d, status, marksOf(d));
+      if (isOut(x) && !isOut(d)) shown++;
+      return x;
+    });
     const ok = setDb(list);
     for (const d of list) if (ids.includes(d.id) && tell(d, true)) near++;
     const what = status === 'completed' ? '「完了」にしました' : '「再提出」で返しました',
       far = ids.length - near;
     const next = ids.length === 1 && rows.filter(d => d.id !== ids[0])[Math.min(Math.max(0, rows.findIndex(d => d.id === ids[0])), rows.length - 2)];
-    toast(`${ids.length > 1 ? `${ids.length}件を` : ''}${what}${far ? `。${ids.length > 1 ? `${far}件は、` : ''}児童がつながったときに届きます` : ''}${ok ? '' : '。ただし、この端末にはしまえていません'}`, ok ? 'success' : 'error', next ? {
+    toast(`${ids.length > 1 ? `${ids.length}件を` : ''}${what}${shown ? '。本だなにも、また出ました' : ''}${far ? `。${ids.length > 1 ? `${far}件は、` : ''}児童がつながったときに届きます` : ''}${ok ? '' : '。ただし、この端末にはしまえていません'}`, ok ? 'success' : 'error', next ? {
       label: 'つぎの作品',
       run: () => choose(next.id)
     } : undefined);
@@ -8963,7 +9313,6 @@ const TeacherApp = ({
     const lost = await savePack(`出版社Pro_控え_${today()}.json`, {
       kind: 'backup',
       phrases,
-      klass,
       rule
     }, {
       drafts: list
@@ -8979,27 +9328,36 @@ const TeacherApp = ({
       bad = 0,
       same = 0,
       libs = 0,
-      first = null;
+      first = null,
+      ruled = false;
     const works = [];
     for (const {
       pack
     } of packs) {
       const head = pack && pack.head || {},
         data = pack && pack.data || {},
-        drafts = pack ? pack.drafts.filter(isWork).map(normalizeDraft) : [];
+        drafts = pack ? pack.drafts.filter(isWork) : [];
       if (head.kind === 'backup' || Array.isArray(data.drafts)) {
-        const r = mergeLists(all, drafts);
+        const r = mergeLists(all, drafts.map(admitDraft));
         all = r.list;
         added += r.added;
         renewed += r.renewed;
         const said = head.phrases || data.phrases;
         if (said && typeof said === 'object') {
           const n = {};
-          for (const [k] of KINDS) n[k] = Array.from(new Set([...phrases[k], ...(Array.isArray(said[k]) ? said[k].filter(x => typeof x === 'string') : [])]));
+          for (const [k] of KINDS) n[k] = Array.from(new Set([...phrases[k], ...(Array.isArray(said[k]) ? said[k].filter(x => typeof x === 'string').map(x => x.slice(0, 300)) : [])])).slice(0, 40);
           setPhrases(n);
           save(PHRASES_KEY, n);
         }
-      } else if (drafts.length) works.push(...drafts);else if (head.kind === 'library') libs++;else bad++;
+        if (head.rule && load(LIBRARY_KEY, null) === null) {
+          const r1 = normalizeLibraryRule(head.rule);
+          changeRule({
+            ...r1,
+            say: r1.say === 'now' ? 'check' : r1.say
+          });
+          ruled = true;
+        }
+      } else if (drafts.length) works.push(...drafts.map(x => admitWork(x)));else if (head.kind === 'library') libs++;else bad++;
     }
     for (const w of works) {
       const d = claim(all, w),
@@ -9015,7 +9373,7 @@ const TeacherApp = ({
     }
     if (added + renewed) setDb(all);
     const lost = packs.reduce((n, x) => n + (x.pack && x.pack.head.kind !== 'library' ? x.lost : 0), 0);
-    const notes = [same && `${same}件は、この端末にあるもののほうが新しいか同じなので、そのままにしました`, bad && `${bad}個のファイルは読めませんでした`, libs && '学級文庫のファイルは、児童の画面の「本だな」で読みこみます', packs.some(x => x.full) && 'この端末がいっぱいで、絵をぜんぶはしまえませんでした', lost && `絵が ${lost}枚、ファイルに入っていませんでした`].filter(Boolean).join('。');
+    const notes = [same && `${same}件は、この端末にあるもののほうが新しいか同じなので、そのままにしました`, ruled && '本だなの決まりも、控えのものにしました', bad && `${bad}個のファイルは読めませんでした`, libs && '学級文庫のファイルは、児童の画面の「本だな」で読みこみます', packs.some(x => x.full) && 'この端末がいっぱいで、絵をぜんぶはしまえませんでした', lost && `絵が ${lost}枚、ファイルに入っていませんでした`].filter(Boolean).join('。');
     toast(added + renewed ? `${added}件を加え、${renewed}件を新しくしました${notes ? `（${notes}）` : ''}` : notes || '読みこめる作品がありませんでした', added + renewed ? lost || packs.some(x => x.full) ? 'error' : 'success' : same || libs ? 'info' : 'error');
     if (works.length === 1) choose(first);
   };
@@ -9207,6 +9565,10 @@ const TeacherApp = ({
     icon: 'bi-copy',
     text: '文をコピーする',
     run: async () => toast((await copyText(`${cur.title}\n${cur.content}`)) ? '文をコピーしました' : 'コピーできませんでした')
+  }, shelfState(cur) === 'again' && {
+    icon: 'bi-x-circle',
+    text: '本だなからはずす',
+    run: () => putOut([cur], false)
   }, {
     icon: 'bi-trash3',
     text: '一覧から消す',
@@ -9460,9 +9822,10 @@ const TeacherApp = ({
   }, React.createElement("span", {
     className: "min-w-0 truncate flex-1"
   }, d.title || '（無題）'), d.pub && React.createElement("i", {
-    className: `shrink-0 bi bi-collection-fill ${isOut(d) ? 'text-emerald-700' : 'text-slate-500'}`,
+    className: `shrink-0 bi bi-collection-fill ${SHELF_LOOK[shelfState(d)][1]}`,
     role: "img",
-    "aria-label": isOut(d) ? '本だなに出しています' : '本だな（書き直し中）'
+    "aria-label": SHELF_LOOK[shelfState(d)][0],
+    title: SHELF_LOOK[shelfState(d)][0]
   }), d.pics && React.createElement("span", {
     className: "shrink-0 text-xs text-slate-600"
   }, React.createElement("i", {
@@ -9488,8 +9851,8 @@ const TeacherApp = ({
   }), picked.length ? `${picked.length}件` : 'ぜんぶ選ぶ'), picked.length > 0 && React.createElement(React.Fragment, null, React.createElement(Btn, {
     tone: "shelf",
     icon: "bi-collection-fill",
-    disabled: !picked.some(d => !d.pub),
-    onClick: () => putOut(picked.filter(d => !d.pub)),
+    disabled: !picked.some(d => canPut(d) && !isOut(d)),
+    onClick: () => putOut(picked),
     className: "ml-auto text-sm"
   }, "\u672C\u3060\u306A\u306B\u51FA\u3059"), React.createElement(Menu, {
     label: "\u9078\u3093\u3060\u4F5C\u54C1\u3092\u307E\u3068\u3081\u3066",
@@ -9527,7 +9890,7 @@ const TeacherApp = ({
       icon: 'bi-x-circle',
       text: '本だなからはずす',
       off: !picked.some(d => d.pub),
-      run: () => putOut(picked.filter(d => d.pub), false)
+      run: () => putOut(picked, false)
     }, {
       icon: 'bi-download',
       text: 'ファイルに保存する',
@@ -9538,7 +9901,21 @@ const TeacherApp = ({
       tone: 'danger',
       run: () => remove(picked)
     }]
-  })))), showWork && (cur ? React.createElement("section", {
+  })))), showWork && (cur ? React.createElement(Guard, {
+    key: cur.id,
+    instead: React.createElement("section", {
+      className: "flex-1 min-w-0 p-6 flex"
+    }, React.createElement("div", {
+      className: "m-auto text-center"
+    }, React.createElement("p", {
+      role: "alert",
+      className: "font-bold text-slate-900 leading-relaxed"
+    }, "\u3053\u306E\u4F5C\u54C1\u3092\u3001\u3046\u307E\u304F\u51FA\u305B\u307E\u305B\u3093\u3067\u3057\u305F\u3002", React.createElement("br", null), "\u307B\u304B\u306E\u4F5C\u54C1\u306F\u3001\u3044\u3064\u3082\u306E\u3088\u3046\u306B\u4F7F\u3048\u307E\u3059\u3002"), !mid && React.createElement(Btn, {
+      icon: "bi-chevron-left",
+      onClick: () => setDetail(false),
+      className: "mt-4"
+    }, "\u4E00\u89A7\u306B\u3082\u3069\u308B")))
+  }, React.createElement("section", {
     "aria-label": "\u9078\u3093\u3060\u4F5C\u54C1",
     className: "flex-1 min-w-0 min-h-0 flex flex-col"
   }, !(low && !wide && editor) && React.createElement("div", {
@@ -9572,16 +9949,21 @@ const TeacherApp = ({
       className: "min-w-[36px] text-center"
     }, "\u672C")]],
     className: "text-sm whitespace-nowrap"
-  }), cur.pub ? React.createElement(Btn, {
+  }), ['out', 'redo'].includes(shelfState(cur)) ? React.createElement(Btn, {
     tone: "shelf",
     icon: "bi-check-circle-fill",
     label: isOut(cur) ? '本だなに出しています。おすと、はずします' : '書き直し中なので、いまは本だなに見えません。おすと、はずします',
     onClick: () => putOut([cur], false)
-  }, mid ? isOut(cur) ? '本だなに出しています' : '本だな（書き直し中）' : null) : React.createElement(Btn, {
+  }, mid ? SHELF_LOOK[shelfState(cur)][0] : null) : cur.pub ? React.createElement(Btn, {
+    tone: "ai",
+    icon: "bi-arrow-clockwise",
+    label: "\u51FA\u3057\u305F\u3042\u3068\u3067\u66F8\u304D\u76F4\u3055\u308C\u305F\u306E\u3067\u3001\u3044\u307E\u306F\u672C\u3060\u306A\u306B\u898B\u3048\u307E\u305B\u3093\u3002\u4E2D\u8EAB\u3092\u898B\u3066\u304B\u3089\u3001\u304A\u3059\u3068\u3001\u307E\u305F\u51FA\u307E\u3059",
+    onClick: () => putOut([cur])
+  }, mid ? '本だなに出し直す' : null) : React.createElement(Btn, {
     tone: "shelf",
     icon: "bi-collection-fill",
     label: "\u672C\u3060\u306A\u306B\u51FA\u3059",
-    disabled: !['submitted', 'completed'].includes(cur.status),
+    disabled: !canPut(cur),
     onClick: () => putOut([cur])
   }, mid ? '本だなに出す' : null), React.createElement(Menu, {
     label: "\u3053\u306E\u4F5C\u54C1\u306E \u307B\u304B\u306E\u64CD\u4F5C",
@@ -9685,7 +10067,7 @@ const TeacherApp = ({
     }),
     onGive: status => give([cur.id], status),
     className: wide ? 'w-[340px] shrink-0 border-l border-slate-300' : 'flex-1'
-  }))) : React.createElement("section", {
+  })))) : React.createElement("section", {
     className: "flex-1 min-w-0 overflow-auto p-4 flex"
   }, db.length ? React.createElement("p", {
     className: "m-auto text-slate-800"
@@ -9720,7 +10102,8 @@ const TeacherApp = ({
   }), open === 'shelf' && React.createElement(ShelfDesk, {
     works: outWorks(db),
     ready: db.filter(d => d.status === 'completed' && !d.pub),
-    hold: db.filter(d => d.pub && !isOut(d)),
+    hold: db.filter(d => shelfState(d) === 'redo'),
+    again: db.filter(d => shelfState(d) === 'again'),
     waiting: waiting,
     isOn: isOn,
     rule: rule,
@@ -9946,6 +10329,11 @@ const TeacherSettingsModal = ({
   }, "\u305C\u3093\u3076\u6D88\u3059")))));
 };
 const wasTeacher = () => Date.now() - Number(tabGet(MODE_KEY) || 0) < 3 * 3600000;
+const rescue = (kind, name, ...keys) => savePack(`${name}_${today()}.json`, {
+  kind
+}, {
+  drafts: keys.flatMap(k => load(k, null) || []).filter(d => d && typeof d === 'object').map(normalizeDraft)
+});
 function App() {
   const [linkCode, setLinkCode] = useState(takeRoomFromLink);
   const [mode, setMode] = useState(() => !linkCode && wasTeacher() ? 'teacher' : 'student');
@@ -10083,18 +10471,27 @@ function App() {
   };
   return React.createElement("div", {
     className: "h-full flex flex-col bg-slate-100 text-slate-800 font-sans"
-  }, React.createElement(UpdateBanner, null), React.createElement(StudentApp, {
+  }, React.createElement(UpdateBanner, null), React.createElement(Guard, {
+    instead: mode === 'student' && React.createElement(Broken, {
+      kid: true,
+      keep: () => rescue('work', 'わたしの作品', STUDENT_DB_KEY, AUTOSAVE_KEY)
+    })
+  }, React.createElement(StudentApp, {
     ...shared,
     hidden: mode !== 'student',
     goTeacher: goTeacher,
     clientId: clientId,
     linkCode: linkCode,
     onLinkUsed: () => setLinkCode('')
-  }), teacherOn && React.createElement(TeacherApp, {
+  })), teacherOn && React.createElement(Guard, {
+    instead: mode === 'teacher' && React.createElement(Broken, {
+      keep: () => rescue('backup', '出版社Pro_控え', TEACHER_DB_KEY)
+    })
+  }, React.createElement(TeacherApp, {
     ...shared,
     hidden: mode !== 'teacher',
     goStudent: goStudent
-  }), React.createElement("footer", {
+  })), React.createElement("footer", {
     className: "app-footer kb-hide shrink-0 w-full flex flex-nowrap items-center justify-center gap-1 bg-white border-t border-slate-200 py-1 text-center text-xs text-slate-600 font-bold no-print"
   }, React.createElement("span", {
     className: "min-w-0 truncate"

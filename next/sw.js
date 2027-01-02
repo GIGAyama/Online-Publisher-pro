@@ -8,7 +8,7 @@
  */
 const CACHE_PREFIX = 'shuppan-pro-';
 // APP_VERSION は手で上げない。npm run build:next が、先読みするファイルの中身から自動で決める
-const APP_VERSION = 'v0d41e326'; /* __APP_VERSION__ */
+const APP_VERSION = 'vb3b60a5a'; /* __APP_VERSION__ */
 const CACHE_NAME = CACHE_PREFIX + APP_VERSION;
 
 const APP_SHELL = [

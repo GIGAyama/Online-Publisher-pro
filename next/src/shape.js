@@ -8,6 +8,11 @@ const pickOf = (list, v) => (list.includes(v) ? v : list[0]);
 const whole = (v, low, high, other) => { const n = Math.round(Number(v)); return n >= low && n <= high ? n : other; };
 const listOfThings = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
 
+/* ---- 作文の長さ ---- */
+export const TEXT_MAX = 60000, LINES_MAX = 2000;        // 字の数と、行の数。原稿用紙は 1 字打つたびに組み直すので、これより長いと、画面が止まって見える
+/** 長すぎる文を、入るところまでにする。改行だけが何万も来ても、止まらないように */
+export const capText = (v) => { const s = str(v, TEXT_MAX); let n = 0; return s.split('\n', LINES_MAX + 2).length <= LINES_MAX + 1 ? s : s.replace(/\n/g, () => (++n > LINES_MAX ? '' : '\n')); };
+
 /* ---- さし絵 ---- */
 export const PIC_MAX = 10;                       // 1 つの作品に入れられる、さし絵の数
 export const PIC_SIZES = ['m', 's', 'l', 'full'];        // ふつう・小さい・大きい・ページぜんぶ
@@ -36,22 +41,25 @@ export const normalizeBook = (raw) => {
 export const bookOf = (d) => normalizeBook(d && d.book) || { color: BOOK_COLORS[0], text: BOOK_TEXTS[0] };
 
 /* ---- みんなの本だな（先生の端末だけが書く） ---- */
-/** 出版の印（みんなの本だなに出した作品だけが持つ） { id 本の番号, at 出した時刻 }。
+/** 出版の印（みんなの本だなに出した作品だけが持つ） { id 本の番号, at 出した時刻, seen 先生が見たときの中身の印（library.js の lookKey） }。
  *  ⚠️ 本の番号は、作品の番号（d.id）と別にする。作品の番号には、書いた端末の番号が入ることがあり（sync.js の claim）、
  *     それをほかの児童の端末へ送ると、なりすまして赤ペンを受けとれてしまう */
-export const normalizePub = (raw) => (raw && typeof raw === 'object' && str(raw.id) && Number(raw.at) > 0 ? { id: str(raw.id).slice(0, 60), at: Number(raw.at) } : null);
+export const normalizePub = (raw) => (raw && typeof raw === 'object' && str(raw.id) && Number(raw.at) > 0 ? { id: str(raw.id, 60), at: Number(raw.at), ...(str(raw.seen) ? { seen: str(raw.seen, 40) } : {}) } : null);
 
 export const VOICE_MAX = 200;                    // 感想 1 つの字数
 export const VOICES_MAX = 300;                   // 1 さつにつけられる感想の数
-/** 感想の一覧。1 つは { id, name 書いた人, text, at, ok 先生が出した, from 書いた端末の番号（先生の端末だけが持つ） } */
+/** 感想の一覧。1 つは { id, name 書いた人, text, at, ok 先生が出した, from 書いた端末の番号, also その端末から提出されている、べつの名前 }。from と also は、先生の端末だけが持つ */
 export const normalizeVoices = (raw) => {
     const ids = new Set();
     return listOfThings(raw).filter((v) => str(v.text).trim() && str(v.id) && !ids.has(v.id) && ids.add(v.id)).slice(-VOICES_MAX).map((v) => {
         const out = { id: v.id.slice(0, 60), name: str(v.name).trim().slice(0, 40), text: str(v.text).trim().slice(0, VOICE_MAX), at: Number(v.at) > 0 ? Number(v.at) : 0, ok: v.ok === true };
         if (str(v.from)) out.from = v.from.slice(0, 60);
+        if (str(v.also)) out.also = v.also.slice(0, 40);
         return out;
     });
 };
+/** 先生が消した感想の番号（先生の端末だけが持つ）。控えを読みこんだときや、もう一度届いたときに、もどってこないように */
+export const normalizeDropped = (raw) => (Array.isArray(raw) ? Array.from(new Set(raw.filter((x) => str(x)).map((x) => x.slice(0, 60)))).slice(-VOICES_MAX) : []);
 /** 本だなの決まり。say … 感想を、先生が見てから出す（check）・すぐ出す（now）・受けつけない（off）。names … 書いた人の名前を出す */
 export const SAY_RULES = ['check', 'now', 'off'];
 export const normalizeLibraryRule = (raw) => { const s = raw && typeof raw === 'object' ? raw : {}; return { say: pickOf(SAY_RULES, s.say), names: s.names !== false }; };
