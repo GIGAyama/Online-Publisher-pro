@@ -365,7 +365,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const roomy = useMedia('(min-width: 768px)'), flat = useMedia('(min-width: 560px) and (max-height: 560px)'), short = useMedia('(max-height: 720px)'), wide = roomy || flat, slim = useMedia('(max-width: 639px)'), tiny = useMedia('(max-width: 374px)'), install = useInstall();
     const area = useRef(null), nameBox = useRef(null), titleBox = useRef(null), goTo = useRef(null);
     const sel = useRef([draft.content.length, draft.content.length]);      // 言葉を入れる場所。まだ本文にさわっていないときは、文の終わり
-    const picLost = useRef(0), timer = useRef(0), dirtyAt = useRef(0), waiting = useRef(null), busy = useRef(false);        // busy … 提出したものを送っている
+    const picLost = useRef(0), timer = useRef(0), dirtyAt = useRef(0), waiting = useRef(null), busy = useRef('');        // busy … 提出したものを送っている（その作品の番号）
     const past = useRef({ back: [], fwd: [], at: 0 });
 
     const paper = useMemo(() => ({ ...settings, ...(klass.paper || {}) }), [settings, klass]);
@@ -605,8 +605,8 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         PICS.missing(picIdsOf(d, d.elsewhere ? theirs : null)).then(ids => mail.need(ids));       // べつの端末で書いた作品なら、絵はまだ無い
         const heard = (d.voices || NONE).length - ((mine && mine.voices) || NONE).length;
         if (d.returnedAt) guest.send({ type: 'got', id: d.id, at: theirs.returnedAt || 0 });
-        // さいごの数文字ごと「完了」になった（justTyped）。切れているあいだに打っていたなら、先生の端末には、その数文字がまだ無い
-        if (guest.v >= 2 && back && mine && d.status === 'completed' && !d.elsewhere && !sameWork(d, theirs, SEEN_KEYS)) guest.send({ type: 'submission', data: { ...forTeacher(now.current.list, d, clientId), clientId } });
+        // さいごの数文字ごと「完了」になった（justTyped）。切れているあいだに打っていたなら、先生の端末には、その数文字がまだ無い（いま「提出する」をおして、送っているなら、そちらが届く）
+        if (guest.v >= 2 && busy.current !== d.id && back && mine && d.status === 'completed' && !d.elsewhere && !sameWork(d, theirs, SEEN_KEYS)) guest.send({ type: 'submission', data: { ...forTeacher(now.current.list, d, clientId), clientId } });
         if (back && active) { setPanel('marks'); setAt(0); read(d); toast(d.status === 'completed' ? '{先生|せんせい}が 見おわりました。「{完了|かんりょう}」です！' : '{先生|せんせい}から {返|かえ}ってきました。赤ペンを 見てみよう。', 'info'); }
         else if (back) toast(`「${d.title || 'だいめい なし'}」が {先生|せんせい}から {返|かえ}ってきました`, 'info', { label: '見る', run: () => { const x = now.current.list.find(y => y.id === d.id); if (x) openWork(x); } });
         else if (heard > 0) toast(`「${d.title || 'だいめい なし'}」に、{感想|かんそう}が とどきました`, 'info', { label: '見る', run: () => { setOpen(null); lib.open('mine', d.id); } });
@@ -624,7 +624,7 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
             if (mail.receive(m) || lib.receive(m)) return;
             if (m.type === 'return') takeReturn(m.data);
             else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');
-            else if (m.type === 'room') { setKlass(normalizeClassInfo(m)); if (m.hi) { if (waiting.current) waiting.current.again(); else sendLive(); } }
+            else if (m.type === 'room') { setKlass(normalizeClassInfo(m)); if (m.hi) { if (waiting.current) waiting.current.again(); else if (now.current.saved) sendLive(); else commit(); } }      // 打っている最中なら、しまってから送る（前に書いた時刻のまま送ると、先生の端末では、同じ時刻の、ちがう文になる）
             else if (!waiting.current || waiting.current.id !== m.id) return;
             else if (m.type === 'part') waiting.current.more(Math.max(0, Number(m.left) || 0));       // 文は とどいた。絵を、じゅんばんに とりに来ている
             else if (m.type === 'ack' || m.type === 'full') waiting.current.done(m.type === 'ack' ? '' : 'full', Number(m.lost) || 0);
@@ -660,9 +660,9 @@ const StudentApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const sendWork = async () => {
         commit();
         const d = { ...now.current.draft, status: 'submitted', ...stampTime(now.current.draft), clientId, paper: paperOf(paper), elsewhere: undefined };
-        busy.current = true; setSending(true); setPanel(null);
+        busy.current = d.id; setSending(true); setPanel(null);
         const why = await deliver(d);
-        busy.current = false; setSending(false);
+        busy.current = ''; setSending(false);
         if (why === 'full') { toast('{先生|せんせい}の {端末|たんまつ}が いっぱいで、しまえませんでした。{先生|せんせい}に 知らせてください。', 'error'); return; }
         if (why) { guest.nudge(); toast('{先生|せんせい}から {返事|へんじ}が ありません。少し まってから、もう一度「{提出|ていしゅつ}する」を おしてください。', 'error'); return; }
         // 返事を待つあいだに赤ペンが届いていたら、それも残す。べつのタブで文が書きかわっていたら、そちらはまだ出していないので、「提出ずみ」にしない

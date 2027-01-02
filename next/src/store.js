@@ -84,12 +84,13 @@ export const safeParse = (raw, fallback) => {
 //   だれが書くか  … 児童：title・class・name・content・memo（組み立て）・checks（見なおしの印）・deletedAt（ごみ箱）
 //                  pics（さし絵。pics.js）・book（表紙の色・本の字の大きさ。book.js）
 //                  （paper は、児童が書いた用紙。先生の画面でも、同じ行・同じマスに見えるように）
-//                  先生：correction（赤ペン）・note（ひとこと）・stamp・returnedAt・returnedText・teacherAt・gotAt
+//                  先生：correction（赤ペン）・note（ひとこと）・stamp・returnedAt・returnedText・returnedNo・teacherAt・gotAt
 //                  pub（出版の印。みんなの本だなに出した）・voices（読んだ人の感想）・dropped（消した感想の番号）。library.js
 //   status        … draft 下書き → submitted 提出ずみ → rework 再提出 / completed 完了（returned は、前の版の名残り）
 //   correction    … { baseText, items: [{ id, start, end, comment, originalText, status: active | resolved, kind? }] } の JSON。
 //                  位置は baseText の中の位置。いまの本文に合わせるのは text.js の marksOf
 //   returnedText  … 前に返したときの本文。baseText と同じなら持たない（同じ文を 2 つしまわない）
+//   returnedNo    … 返したときの、中身の数（先生が見た作品かどうかを見分ける。返したあとで、つづきが届くことがある。sync.js の sawIn）
 //   teacherAt     … 先生が、赤ペン・ひとこと・スタンプを最後にさわった時刻      shelfAt … 本だなのもの（出版の印・感想）が最後に変わった時刻
 //                  2 つに分けてあるのは、感想が 1 つ届いただけで、べつの端末で入れた赤ペンより新しい、とみなさないため（sync.js）
 //   pubAt         … 本だなに出した・はずした時刻
@@ -121,12 +122,13 @@ export const normalizeDraft = (raw) => {
     for (const [k, tidy] of [['pics', normalizePics], ['book', normalizeBook], ['pub', normalizePub], ['voices', normalizeVoices], ['dropped', normalizeDropped]]) { const v = tidy(d[k]); if (v && (v.length !== 0 || (k === 'voices' && Array.isArray(d[k])))) out[k] = v; else delete out[k]; }      // 感想が空の並びなのは「ぜんぶ消した」。無いのは「知らない」（sync.js）
     for (const k of TIMES) if (!isTime(out[k])) delete out[k];
     for (const k of ['returnedText', 'clientId', 'fileFrom', 'sourceId', 'elsewhere']) if (typeof out[k] !== 'string') delete out[k];
+    if (!Number.isInteger(out.returnedNo)) delete out.returnedNo;
     return out;
 };
 
 /** よその端末や、ファイルから来た作品。この端末にあるもの（normalizeDraft）とちがって、決めた項目だけを通し、長さもおさえる。
  *  知らない項目に大きなものをつけたり、改行を何万も入れたりして、この端末をいっぱいにしたり、止めたりできないように */
-const COMES = ['id', 'title', 'class', 'name', 'content', 'status', 'correction', 'note', 'stamp', 'checks', 'memo', 'paper', 'pics', 'book', 'pub', 'voices', 'dropped', 'returnedText', 'clientId', 'fileFrom', 'sourceId', 'updatedAt', 'sample', ...TIMES];
+const COMES = ['id', 'title', 'class', 'name', 'content', 'status', 'correction', 'note', 'stamp', 'checks', 'memo', 'paper', 'pics', 'book', 'pub', 'voices', 'dropped', 'returnedText', 'returnedNo', 'clientId', 'fileFrom', 'sourceId', 'updatedAt', 'sample', ...TIMES];
 export const admitDraft = (raw) => {
     const d = normalizeDraft(raw && typeof raw === 'object' ? Object.fromEntries(COMES.filter(k => k in raw).map(k => [k, raw[k]])) : null), cut = (k, n) => { if (d[k] !== undefined) d[k] = str(d[k], n); };
     for (const [k, n] of [['id', 200], ['title', 200], ['class', 60], ['name', 60], ['note', WORDS_MAX], ['clientId', 200], ['fileFrom', 200], ['sourceId', 200], ['updatedAt', 40]]) cut(k, n);

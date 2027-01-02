@@ -8,7 +8,7 @@
  *      ・先生が赤ペンを入れたあとで、児童の端末から古い写しが届くと、赤ペンが消える
  *    の両方が起きた。 */
 import { str } from './shape.js';
-import { RETURNED_STATUSES, admitDraft, hasWriting, normalizeDraft, timeAfter, uuid } from './store.js';
+import { DRAFT_STATUSES, RETURNED_STATUSES, admitDraft, hasWriting, normalizeDraft, timeAfter, uuid } from './store.js';
 import { parseCorrectionData } from './text.js';
 import { withOpenVoices, publish, shelfPart, laterShelf, bothShelves, picIdsOf } from './library.js';
 
@@ -40,6 +40,8 @@ export const withTeacherTime = (raw) => {
     return !teacherTime(d) && d.correction && parseCorrectionData(d.correction, '').items.length ? { ...d, teacherAt: d.updatedTimestamp || 1 } : d;
 };
 
+/** a と b のうち、あとで返したほうの returnedNo（同じなら a） */
+const lastNo = (a, b) => ((b.returnedAt || 0) > (a.returnedAt || 0) ? b : a).returnedNo;
 /** 児童の端末で：先生から届いた作品 theirs を、手もとの作品 mine に合わせる */
 export const fromTeacher = (mine, theirs) => {
     if (!mine) return { ...theirs, deletedAt: undefined };
@@ -52,7 +54,7 @@ export const fromTeacher = (mine, theirs) => {
         correction: b.items.length || theirs.correction ? JSON.stringify({ baseText: b.baseText, items: withDone(b.items, a.items) }) : '',
         note: theirs.note, stamp: theirs.stamp, pub: theirs.pub,
         voices: theirs.voices || mine.voices,       // 無いのは、先生がべつの端末に替えて、感想を知らないとき。もらった感想を消さない（先生が消したときは、空の並びで来る）
-        teacherAt: theirs.teacherAt, shelfAt: theirs.shelfAt, returnedText: theirs.returnedText, elsewhere: theirs.elsewhere,
+        teacherAt: theirs.teacherAt, shelfAt: theirs.shelfAt, returnedText: theirs.returnedText, returnedNo: lastNo(theirs, mine), elsewhere: theirs.elsewhere,
         returnedAt: later(mine.returnedAt, theirs.returnedAt),
         status: fresh ? theirs.status : mine.status,
     };
@@ -84,9 +86,9 @@ export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, elsewh
     }
     const back = mine.returnedAt || 0, seen = theirs.returnedAt || 0;
     // 「完了」にした作品は、同じ端末からでも、まだ出していない文では置きかえない（提出を取り消して書いたつづきなど。見ていない文が、「完了」になってしまう）。
-    // 受けとるのは、先生が見た文に、数文字を打ちたしたばかりのものだけ（返却と入れちがいになった。児童の端末でも、そのまま「完了」になる。acceptReturn）
+    // 受けとるのは、先生が見た文に、数文字を打ちたしたばかりのものだけ（返却と入れちがいになった。児童の端末でも、そのまま「完了」になる。acceptReturn）。ほかの端末のファイルを開いただけのもの（opened）は、ここで打ったものではない
     const shut = mine.status === 'completed' && theirs.status !== 'submitted', known = seen <= back;
-    if (shut && written(theirs) !== written(mine) && (doneApart({ elsewhere }) || (known && !justTyped(mine, theirs)))) return mine;
+    if (shut && (written(theirs) !== written(mine) || !sameWork(theirs, mine, SEEN_KEYS)) && (doneApart({ elsewhere }) || (known && (opened || !justTyped(mine, theirs))))) return mine;
     // 赤ペン・ひとこと・スタンプは、先生の端末のものを使う（先生が消したものが、児童の端末の古い写しでもどらないように）。先生が端末を替えたときだけは、児童の写しのほうが新しい
     const word = (theirs.teacherAt || 0) > (mine.teacherAt || 0) ? theirs : mine;
     let correction = theirs.correction;
@@ -94,13 +96,14 @@ export const fromStudent = (mine, { pub, pubAt, voices, dropped, shelfAt, elsewh
         const a = parseCorrectionData(mine.correction, mine.content), b = parseCorrectionData(theirs.correction, theirs.content);
         correction = JSON.stringify({ baseText: a.baseText, items: withDone(a.items, b.items) });
     }
-    // 児童がまだ見ていない返却があるうちは、提出のほかでは、状態を動かさない（児童の端末が submitted を送るのは、「提出する」をおしたときだけ）。書いた端末の番号だけが、もとにもどるときも
-    const still = (shut && known) || (back > seen && theirs.status !== 'submitted') || (other && mine.status === 'submitted');
+    // 児童がまだ見ていない返却があるうちは、提出のほかでは、状態を動かさない（児童の端末が submitted を送るのは、「提出する」をおしたときだけ）。
+    // 出してあるものは、ほかの端末から番号だけがもどるときは、そのまま。書いた端末から、提出でないものが来たなら、取り消したもの
+    const still = (shut && known) || (mine.status === 'submitted' ? other : back > seen && theirs.status !== 'submitted');
     return {
         ...mine, ...theirs, ...ownOf(theirs), correction,
         note: word.note, stamp: word.stamp,
         teacherAt: later(mine.teacherAt, theirs.teacherAt), returnedAt: later(mine.returnedAt, theirs.returnedAt),
-        returnedText: (word === mine && mine.correction ? mine : theirs).returnedText, gotAt: mine.gotAt,       // 赤ペン（correction）と組にする。べつべつにすると、もっと前の文とくらべてしまう
+        returnedText: (word === mine && mine.correction ? mine : theirs).returnedText, returnedNo: lastNo(mine, theirs), gotAt: mine.gotAt,       // 前の文は、赤ペン（correction）と組にする。べつべつにすると、もっと前の文とくらべてしまう
         status: still ? mine.status : theirs.status,
     };
 };
@@ -115,7 +118,7 @@ export const joinCopies = (x, y, shelves = laterShelf) => {
  *  出し直したものなら「提出」のまま、書いている途中のものなら、「完了」にはしない */
 export const joinDesk = (x, y, shelves = bothShelves) => {
     const d = joinCopies(x, y, shelves), [a, b] = written(y) > written(x) ? [y, x] : [x, y];
-    return d.status !== a.status && (a.status === 'submitted' || (d.status === 'completed' && !justTyped(b, a))) && !sameWork(a, b, SEEN_KEYS) ? { ...d, status: a.status } : d;
+    return d.status !== a.status && (a.status === 'submitted' || (d.status === 'completed' && !justTyped(b, a))) && !sawIn(b, a) ? { ...d, status: a.status } : d;
 };
 /** 児童が書いたもの */
 export const OWN_KEYS = ['title', 'class', 'name', 'content', 'memo', 'pics', 'book'];
@@ -238,8 +241,15 @@ export const isMyWork = (list, mine, theirs, me) => !theirs.clientId || theirs.c
 export const SEEN_KEYS = ['title', 'content', 'pics', 'book'];
 /** この作品の、先生に見てもらうところを、数にしたもの。児童の端末で、提出したとき・返ってきたとき・ファイルを開いたときに、handed にしまう */
 export const handNo = (d) => numOf(signOf(SEEN_KEYS.map(k => d[k])));
-/** 児童の端末で：この作品は、いまのまま、先生に出したことがあるか（先生が見て、返したものも）。handed の無いものは、前の版で返ってきたもの（返ってから書きかえていなければ、そのまま） */
-const handedIn = (d) => d.status === 'submitted' || (d.handed !== undefined ? d.handed === handNo(d) : d.returnedAt > written(d) && lastSeenText(d) === d.content);
+/** 返してある作品 d で、先生が見ていたのは、作品 x か。⚠️ 返したあとで、つづきが届いていると、d の中身は、先生が見たものとはちがう。
+ *  returnedNo … 返したときの、作品の数（giveBack）。前の版で返したものには無いので、そのときは、文でくらべる */
+const sawIn = (d, x = d) => {
+    if (d.returnedNo !== undefined) return d.returnedNo === handNo(x);
+    const text = lastSeenText(d) || d.content;
+    return text === x.content && (text !== d.content || sameWork(x, d, SEEN_KEYS));
+};
+/** 児童の端末で：この作品は、いまのまま、先生に出したことがあるか（先生が見て、返したものも）。handed の無いものは、ファイルや、前の版で返ってきたもの（先生が見たものと同じか。前の版のものなら、返ってから書きかえていなければ） */
+const handedIn = (d) => d.status === 'submitted' || (d.handed !== undefined ? d.handed === handNo(d) : (d.returnedNo !== undefined || d.returnedAt > written(d)) && sawIn(d));
 /** handed にしまう数。いまのまま出したことがあるなら、いまの数。無ければ、前に出したときの数（まだ出していなければ 0） */
 export const handMark = (d) => (handedIn(d) ? handNo(d) : d.handed || 0);
 /** 児童の端末 me で：手もとの mine は、「完了」になった done より前の文で、もう出したことがあるもの（か、ファイルを開いただけで、ここでは書いていないもの）か。
@@ -254,7 +264,8 @@ export const acceptReturn = (mine, theirs, me) => {
     const d = fromTeacher(mine, theirs), apart = !!mine && !sameWork(theirs, mine, SEEN_KEYS);
     const before = apart && theirs.status === 'completed' && (doneApart(mine) || (isFresh(mine, theirs) && (mine.status === 'submitted' || !justTyped(theirs, mine))));
     d.elsewhere = apart && theirs.clientId && theirs.clientId !== me ? theirs.status : before ? 'before' : undefined;
-    if (apart || theirs.status !== 'draft') d.handed = apart ? handMark(mine) : handNo(d);
+    // ⚠️ 中身が同じでも、先生が見たものとはかぎらない（返したあとで届いたつづきに、返却がついて、もどってくる）
+    if (apart || theirs.status !== 'draft') d.handed = !apart && (theirs.status === 'submitted' || sawIn(theirs)) ? handNo(d) : handMark(mine || d);
     if (d.elsewhere && d.status === 'completed' && mine.status !== 'completed' && !behind(mine, theirs, me)) d.status = 'rework';
     return d;
 };
@@ -265,12 +276,13 @@ export const metStatus = (d) => (doneApart(d) ? 'completed' : d.status === 'comp
 /** 児童の端末で：ファイルの作品 raw を、受けとれる形にする → [作品, その返却で、先生が見たほうの作品]。
  *  先生に渡すために「提出」の印がついたファイルも、開いたら、つづきを書けるようにする（もう出したことは、handed に残す）。
  *  先生が見たほうは、いつもは、その作品。保存した端末で、ちがう作品への返却だと分かっていたもの（elsewhere）なら、いっしょに入っている seen のほう（student.jsx の exportWork）。
- *  前の版のファイルで、seen が入っていなければ、分からないので null（ファイルの作品を、先生が見たことにしない） */
+ *  前の版のファイルで、seen が入っていないか、どの端末のものか書いていなければ、分からないので null（ファイルの作品を、先生が見たことにしない） */
 export const admitFile = (raw) => {
     const w = withReturnTime(admitDraft(raw)), d = { ...w, status: w.status !== 'submitted' ? w.status : w.returnedAt ? 'rework' : 'draft', handed: handMark(w) };
     if (!raw.elsewhere) return [d, d];
-    if (!raw.seen || typeof raw.seen !== 'object') return [d, null];
-    const part = (x) => Object.fromEntries([...SEEN_KEYS, 'clientId', 'updatedTimestamp'].map(k => [k, x[k]])), elsewhere = str(raw.elsewhere, 20);
+    const elsewhere = [...DRAFT_STATUSES, 'before'].find(x => x === raw.elsewhere);      // 知らない言葉を、状態にしない
+    if (!elsewhere || !raw.seen || !str(raw.seen.clientId)) return [d, null];
+    const part = (x) => Object.fromEntries([...SEEN_KEYS, 'clientId', 'updatedTimestamp'].map(k => [k, x[k]]));
     return [{ ...d, elsewhere }, { ...d, ...part(admitDraft({ ...raw, ...part(raw.seen) })), status: doneApart(raw) ? 'completed' : elsewhere }];
 };
 /** 児童の端末 me で：開いたファイルの作品 d（先生が見たのは seen。admitFile）を、手もとの作品 mine に合わせる。文は、あとで書いたほう。手もとの文のほうが新しくて、先生が返したファイルなら、返却だけを受けとる。
@@ -278,7 +290,7 @@ export const admitFile = (raw) => {
 export const openCopy = (mine, d, me, seen = d) => {
     if (written(d) <= written(mine) && penTime(d) > penTime(mine)) {
         if (!seen) return mine;
-        const x = acceptReturn(mine, seen, me), sent = mine.status === 'submitted' && written(seen) <= written(mine) && !sameWork(seen, mine, SEEN_KEYS);
+        const x = acceptReturn(mine, seen, me), sent = mine.status === 'submitted' && written(seen) <= written(mine) && !sawIn(seen, mine);
         return { ...x, status: sent ? 'submitted' : x.status, gotAt: d.gotAt, ...(laterShelf(mine, d) || shelfPart(mine)) };
     }
     const one = joinCopies(mine, d);
@@ -323,7 +335,7 @@ export const editMarks = (draft, adjusted, change) => {
 
 /** 先生が、作品を返す（再提出・完了） */
 export const giveBack = (draft, status, adjusted) => {
-    const at = touchTime(draft), out = { ...draft, status, returnedAt: at, teacherAt: at, gotAt: undefined };
+    const at = touchTime(draft), out = { ...draft, status, returnedAt: at, teacherAt: at, gotAt: undefined, returnedNo: handNo(draft) };
     // 赤ペンが無いまま返すときも、つぎに出し直されたときにくらべられるように、いまの本文を残す
     out.correction = pack(draft.content, draft.correction ? adjusted : []);
     out.returnedText = undefined;
