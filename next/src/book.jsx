@@ -17,10 +17,10 @@ const openPacks = async (files) => {
     }
     return out;
 };
-/** ファイルにして保存する → 入れられなかった絵の数 */
+/** ファイルにして保存する → 入れられなかった絵の数（いっしょに入れる「先生が見たほう」（seen）の絵は、この端末にあるぶんだけでよいので、数えない） */
 const savePack = async (name, head, { drafts = [], books = [] }) => {
-    const pics = picIdsOf(...drafts, ...books), lost = (await PICS.missing(pics)).length;
-    downloadParts(name, await makePack(head, { drafts, books, pics }, id => PICS.get(id)));
+    const pics = picIdsOf(...drafts, ...books), lost = (await PICS.missing(pics)).length, more = picIdsOf(...drafts.map(d => d.seen || {}));
+    downloadParts(name, await makePack(head, { drafts, books, pics: [...new Set([...pics, ...more])] }, id => PICS.get(id)));
     return lost;
 };
 

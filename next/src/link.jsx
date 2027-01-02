@@ -18,7 +18,7 @@ const PeerJs = function (id) {
     return new window.Peer(id, { config: { ...window.peerjs.util.defaultConfig, ...(good ? { certificates: [linkKey] } : {}) } });
 };
 
-/** 先生の部屋。h: { onMessage(data, guest), hello(), onRoom(room) } は、いつも新しいものを使う */
+/** 先生の部屋。h: { onMessage(data, guest), onBeat(), hello(), onRoom(room) } は、いつも新しいものを使う */
 const useRoom = (h) => {
     const now = useRef(h); now.current = h;
     const [room, setRoom] = useState({ state: 'off', code: '', why: '', changed: false });
@@ -27,7 +27,7 @@ const useRoom = (h) => {
     if (!host.current) host.current = new RoomHost({
         Peer: PeerJs, onGuests: setGuests,
         onRoom: (r) => { setRoom(r); if (r.state === 'open') tabSet(ROOM_KEY, r.code); now.current.onRoom(r); },
-        onMessage: (d, g) => now.current.onMessage(d, g), hello: () => now.current.hello(),
+        onMessage: (d, g) => now.current.onMessage(d, g), onBeat: () => now.current.onBeat(), hello: () => now.current.hello(),
     });
     useEffect(() => {
         const r = host.current, code = tabGet(ROOM_KEY);

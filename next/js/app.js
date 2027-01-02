@@ -13,6 +13,7 @@ const capText = v => {
   let n = 0;
   return s.split('\n', LINES_MAX + 2).length <= LINES_MAX + 1 ? s : s.replace(/\n/g, () => ++n > LINES_MAX ? '' : '\n');
 };
+const WORDS_MAX = 2000;
 const PIC_MAX = 10;
 const PIC_SIZES = ['m', 's', 'l', 'full'];
 const PIC_SHAPES = ['rectangle', 'rounded', 'circle', 'blob', 'rhombus', 'star', 'octagon', 'ticket'];
@@ -167,16 +168,17 @@ const normalizeDraft = raw => {
     if (v && (v.length !== 0 || k === 'voices' && Array.isArray(d[k]))) out[k] = v;else delete out[k];
   }
   for (const k of TIMES) if (!isTime(out[k])) delete out[k];
-  for (const k of ['returnedText', 'clientId', 'sourceId']) if (typeof out[k] !== 'string') delete out[k];
+  for (const k of ['returnedText', 'clientId', 'fileFrom', 'sourceId', 'elsewhere']) if (typeof out[k] !== 'string') delete out[k];
+  if (!Number.isInteger(out.returnedNo)) delete out.returnedNo;
   return out;
 };
-const COMES = ['id', 'title', 'class', 'name', 'content', 'status', 'correction', 'note', 'stamp', 'checks', 'memo', 'paper', 'pics', 'book', 'pub', 'voices', 'dropped', 'returnedText', 'clientId', 'sourceId', 'updatedAt', 'sample', ...TIMES];
+const COMES = ['id', 'title', 'class', 'name', 'content', 'status', 'correction', 'note', 'stamp', 'checks', 'memo', 'paper', 'pics', 'book', 'pub', 'voices', 'dropped', 'returnedText', 'returnedNo', 'clientId', 'fileFrom', 'sourceId', 'updatedAt', 'sample', ...TIMES];
 const admitDraft = raw => {
   const d = normalizeDraft(raw && typeof raw === 'object' ? Object.fromEntries(COMES.filter(k => k in raw).map(k => [k, raw[k]])) : null),
     cut = (k, n) => {
       if (d[k] !== undefined) d[k] = str(d[k], n);
     };
-  for (const [k, n] of [['id', 200], ['title', 200], ['class', 60], ['name', 60], ['note', 2000], ['clientId', 200], ['sourceId', 200], ['updatedAt', 40]]) cut(k, n);
+  for (const [k, n] of [['id', 200], ['title', 200], ['class', 60], ['name', 60], ['note', WORDS_MAX], ['clientId', 200], ['fileFrom', 200], ['sourceId', 200], ['updatedAt', 40]]) cut(k, n);
   for (const k of ['content', 'returnedText']) if (d[k] !== undefined) d[k] = capText(d[k]);
   if (d.correction.length > TEXT_MAX * 5) d.correction = '';
   if (d.memo) d.memo = {
@@ -211,14 +213,17 @@ const paperOf = s => {
   };
 };
 const addHistory = (list, item) => {
-  const all = (Array.isArray(list) ? list : []).filter(x => x && typeof x.text === 'string' && !(x.id === item.id && x.text === item.text));
+  const same = (k, x) => JSON.stringify(x[k]) === JSON.stringify(item[k]);
+  const all = (Array.isArray(list) ? list : []).filter(x => x && typeof x.text === 'string' && !(x.id === item.id && x.text === item.text && (!x.pics || ['title', 'pics', 'book'].every(k => same(k, x)))));
   const out = [],
-    per = {};
+    per = {},
+    seen = {};
   let sum = 0;
-  for (const x of item.text.trim() ? [item, ...all] : all) {
-    per[x.id] = (per[x.id] || 0) + 1;
+  for (const x of item.text.trim() || item.pics && item.pics.length ? [item, ...all] : all) {
+    const first = x.elsewhere && !seen[x.id];
+    if (first) seen[x.id] = true;else per[x.id] = (per[x.id] || 0) + 1;
     sum += x.text.length;
-    if (per[x.id] <= 10 && out.length < 60 && sum <= 120000) out.push(x);
+    if ((first || per[x.id] <= 10) && out.length < 60 && sum <= 120000) out.push(x);
   }
   return out;
 };
@@ -258,9 +263,10 @@ const tabGet = key => {
     return null;
   }
 };
-const stampTime = () => ({
+const timeAfter = last => Math.min(8.64e15, Math.max(Date.now(), (last || 0) + 1));
+const stampTime = d => ({
   updatedAt: new Date().toLocaleString('ja-JP'),
-  updatedTimestamp: Date.now()
+  updatedTimestamp: timeAfter(d.updatedTimestamp)
 });
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ROOM_CODE_LENGTH = 10;
@@ -288,7 +294,7 @@ const tidyMark = (x, i) => {
     id: str(x.id, 60) || `m${i}`,
     start,
     end: Math.max(start, at(x.end)),
-    comment: str(x.comment, 1000),
+    comment: str(x.comment, WORDS_MAX),
     originalText: str(x.originalText, 2000),
     status: x.status === 'resolved' ? 'resolved' : 'active',
     ...(['fix', 'ask', 'good'].includes(x.kind) ? {
@@ -636,16 +642,20 @@ const withDone = (items, other) => {
 const ownOf = ({
   memo,
   pics,
-  book
+  book,
+  fileFrom
 }) => ({
   memo,
   pics,
-  book
+  book,
+  fileFrom
 });
 const later = (a, b) => Math.max(a || 0, b || 0) || undefined;
+const isFresh = (mine, theirs) => RETURNED_STATUSES.includes(theirs.status) && (!theirs.returnedAt || theirs.returnedAt > (mine.returnedAt || 0));
 const written = d => d.updatedTimestamp || 0;
 const penTime = d => Math.max(d && d.teacherAt || 0, d && d.returnedAt || 0);
 const teacherTime = d => Math.max(penTime(d), d && d.shelfAt || 0);
+const touchTime = d => timeAfter(teacherTime(d));
 const withReturnTime = d => RETURNED_STATUSES.includes(d.status) && !d.returnedAt ? {
   ...d,
   returnedAt: d.updatedTimestamp || 1
@@ -657,6 +667,7 @@ const withTeacherTime = raw => {
     teacherAt: d.updatedTimestamp || 1
   } : d;
 };
+const lastNo = (a, b) => ((b.returnedAt || 0) > (a.returnedAt || 0) ? b : a).returnedNo;
 const fromTeacher = (mine, theirs) => {
   if (!mine) return {
     ...theirs,
@@ -664,7 +675,7 @@ const fromTeacher = (mine, theirs) => {
   };
   const a = parseCorrectionData(mine.correction, mine.content),
     b = parseCorrectionData(theirs.correction, theirs.content);
-  const fresh = RETURNED_STATUSES.includes(theirs.status) && (!theirs.returnedAt || theirs.returnedAt > (mine.returnedAt || 0));
+  const fresh = isFresh(mine, theirs);
   return {
     ...theirs,
     ...mine,
@@ -680,6 +691,8 @@ const fromTeacher = (mine, theirs) => {
     teacherAt: theirs.teacherAt,
     shelfAt: theirs.shelfAt,
     returnedText: theirs.returnedText,
+    returnedNo: lastNo(theirs, mine),
+    elsewhere: theirs.elsewhere,
     returnedAt: later(mine.returnedAt, theirs.returnedAt),
     status: fresh ? theirs.status : mine.status
   };
@@ -690,7 +703,20 @@ const admitWork = (raw, now = Date.now()) => {
     ...d
   } = admitDraft(raw);
   for (const k of ['teacherAt', 'returnedAt']) if (d[k] > now) d[k] = now;
-  return d;
+  return raw && raw.elsewhere ? {
+    ...d,
+    elsewhere: str(raw.elsewhere, 20)
+  } : d;
+};
+const admitLive = (raw, key) => {
+  const d = admitWork(raw);
+  return {
+    ...d,
+    clientId: key,
+    ...(d.clientId && d.clientId !== key && {
+      opened: true
+    })
+  };
 };
 const fromStudent = (mine, {
   pub,
@@ -698,10 +724,23 @@ const fromStudent = (mine, {
   voices,
   dropped,
   shelfAt,
+  elsewhere,
+  opened,
   ...theirs
 }) => {
   if (!mine) return theirs;
-  if (mine.clientId && theirs.clientId && mine.clientId !== theirs.clientId && theirs.status !== 'submitted' && (written(theirs) < written(mine) || mine.status === 'submitted' || mine.status === 'completed')) return mine;
+  const other = mine.clientId && theirs.clientId && mine.clientId !== theirs.clientId && theirs.status !== 'submitted';
+  if (other) {
+    if (written(theirs) < written(mine)) return mine;
+    if (written(theirs) === written(mine) ? opened || mine.fileFrom !== theirs.clientId : mine.status === 'submitted') return mine;
+  }
+  const back = mine.returnedAt || 0,
+    seen = theirs.returnedAt || 0;
+  const shut = mine.status === 'completed' && theirs.status !== 'submitted',
+    known = seen <= back;
+  if (shut && (written(theirs) !== written(mine) || !sameWork(theirs, mine, SEEN_KEYS)) && (doneApart({
+    elsewhere
+  }) || known && (opened || !justTyped(mine, theirs)))) return mine;
   const word = (theirs.teacherAt || 0) > (mine.teacherAt || 0) ? theirs : mine;
   let correction = theirs.correction;
   if (word === mine && mine.correction) {
@@ -712,7 +751,7 @@ const fromStudent = (mine, {
       items: withDone(a.items, b.items)
     });
   }
-  const unseen = (mine.returnedAt || 0) > (theirs.returnedAt || 0) && theirs.status !== 'submitted';
+  const still = shut && known || (mine.status === 'submitted' ? other : back > seen && theirs.status !== 'submitted');
   return {
     ...mine,
     ...theirs,
@@ -722,9 +761,10 @@ const fromStudent = (mine, {
     stamp: word.stamp,
     teacherAt: later(mine.teacherAt, theirs.teacherAt),
     returnedAt: later(mine.returnedAt, theirs.returnedAt),
-    returnedText: mine.returnedText !== undefined ? mine.returnedText : theirs.returnedText,
+    returnedText: (word === mine && mine.correction ? mine : theirs).returnedText,
+    returnedNo: lastNo(mine, theirs),
     gotAt: mine.gotAt,
-    status: unseen ? mine.status : theirs.status
+    status: still ? mine.status : theirs.status
   };
 };
 const joinCopies = (x, y, shelves = laterShelf) => {
@@ -739,13 +779,44 @@ const joinCopies = (x, y, shelves = laterShelf) => {
     ...(shelf || shelfPart(a))
   } : a;
 };
-const joinDesk = (x, y) => joinCopies(x, y, bothShelves);
+const joinDesk = (x, y, shelves = bothShelves) => {
+  const d = joinCopies(x, y, shelves),
+    [a, b] = written(y) > written(x) ? [y, x] : [x, y];
+  return d.status !== a.status && (a.status === 'submitted' || d.status === 'completed' && !justTyped(b, a)) && !sawIn(b, a) ? {
+    ...d,
+    status: a.status
+  } : d;
+};
 const OWN_KEYS = ['title', 'class', 'name', 'content', 'memo', 'pics', 'book'];
 const signOf = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => p < q ? -1 : 1)) : x);
+const numOf = text => {
+  let n = 0;
+  for (const c of text) n = Math.imul(n, 31) + c.codePointAt(0) | 0;
+  return n;
+};
 const sameWork = (a, b, keys = [...OWN_KEYS, 'checks', 'status', 'correction', 'note', 'stamp', 'pub', 'voices', 'returnedAt']) => keys.every(k => a[k] === b[k] || signOf(a[k]) === signOf(b[k]));
-const fromFile = (mine, d) => {
-  if (mine && !(written(d) > written(mine) || written(d) === written(mine) && mine.status === 'draft')) return joinCopies(mine, d, () => null);
-  return fromStudent(mine, d.status === 'draft' || d.status === 'rework' && written(d) > (d.returnedAt || 0) ? {
+const gapOf = (p, q) => {
+  const n = Math.min(p.length, q.length);
+  let i = 0,
+    j = 0;
+  while (i < n && p[i] === q[i]) i++;
+  while (j < n - i && p[p.length - 1 - j] === q[q.length - 1 - j]) j++;
+  return Math.max(p.length, q.length) - i - j;
+};
+const SOON = 10000,
+  FEW = 60;
+const justTyped = (done, next) => {
+  const t = written(next) - written(done);
+  return !!done.clientId && done.clientId === next.clientId && t >= 0 && t < SOON && sameWork(done, next, ['pics', 'book']) && gapOf(done.title, next.title) + gapOf(lastSeenText(done) || done.content, next.content) <= FEW;
+};
+const fromFile = (mine, {
+  elsewhere,
+  ...d
+}) => {
+  if (mine && !(written(d) > written(mine) || written(d) === written(mine) && mine.status === 'draft')) return joinDesk(mine, d, () => null);
+  const wrote = d.status === 'draft' || d.status === 'rework' && (written(d) > (d.returnedAt || 0) || elsewhere);
+  const unread = mine && mine.status === 'completed' && !(d.returnedAt > (mine.returnedAt || 0)) && !sameWork(d, mine, SEEN_KEYS);
+  return fromStudent(mine, wrote || unread ? {
     ...d,
     status: 'submitted'
   } : d);
@@ -755,12 +826,17 @@ const samePerson = (a, b) => !!a.clientId && a.clientId === b.clientId || (bare(
 const claim = (list, d) => {
   const id = d.sourceId || d.id,
     own = `${id}@${d.clientId || bare(d.name)}`,
-    same = list.find(x => x.id === id);
-  return list.some(x => x.id === own) || same && !samePerson(same, d) ? {
-    ...d,
-    id: own,
-    sourceId: id
-  } : d;
+    to = x => ({
+      ...d,
+      id: x,
+      sourceId: id
+    }),
+    there = list.find(x => x.id === own);
+  if (there && (!d.clientId || samePerson(there, d))) return to(own);
+  const mine = list.filter(x => (x.sourceId || x.id) === id && samePerson(x, d)),
+    by = f => d.clientId && mine.find(f);
+  const one = by(x => x.clientId === d.clientId) || by(x => x.clientId === d.fileFrom || x.fileFrom === d.clientId) || mine.find(x => x.id === id);
+  return one ? one.id === id ? d : to(one.id) : list.some(x => x.id === id) ? to(there ? `${own}@${bare(d.name)}` : own) : d;
 };
 const forStudent = (raw, names = true) => {
   const {
@@ -771,6 +847,144 @@ const forStudent = (raw, names = true) => {
     ...d,
     id: sourceId
   } : d;
+};
+const nameNo = d => numOf(`${d.sourceId || d.id}\n${bare(d.name)}`);
+const ours = (list, me) => {
+  const here = new Map(),
+    count = new Map();
+  for (const d of list) if ((!d.clientId || d.clientId === me) && (bare(d.name) || hasWriting(d))) {
+    const n = bare(d.name);
+    here.set(d.id, n);
+    count.set(n, (count.get(n) || 0) + 1);
+  }
+  return d => {
+    const name = bare(d.name),
+      rest = [...count].filter(([n, c]) => c > (here.get(d.id) === n ? 1 : 0)).map(([n]) => n),
+      named = rest.filter(Boolean);
+    return !d.deletedAt && !!name && (named.length ? named.every(n => n === name) : !rest.length);
+  };
+};
+const holding = (list, me) => {
+  const is = ours(list, me);
+  return Object.fromEntries(list.map(d => [d.id, [...(is(d) ? [nameNo(d), d.fileFrom || (d.clientId === me ? '' : d.clientId || '')] : [null, '']), penTime(d)]]));
+};
+const worksOf = raw => new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).slice(0, 3000).filter(([, w]) => Array.isArray(w)).map(([id, w]) => [str(id, 200), {
+  no: w[0],
+  from: str(w[1], 200),
+  at: Number(w[2]) || 0
+}]));
+const timesOf = raw => new Map(Object.entries(raw).slice(0, 6000).map(([id, t]) => [str(id, 200), Number(t) || 0]));
+const justLooking = (list, d, me) => !!bare(d.name) && !!d.clientId && d.clientId !== me && !ours(list, me)(d);
+const forTeacher = (list, d, me) => !d.fileFrom || ours(list, me)(d) ? d : {
+  ...d,
+  fileFrom: undefined
+};
+const devicesOf = (d, list, guests, away) => {
+  if (!d.clientId) return [];
+  const gone = away(d.clientId);
+  if (!bare(d.name) || !gone && !d.fileFrom) return [d.clientId];
+  const id = d.sourceId || d.id,
+    no = nameNo(d),
+    more = guests.filter(g => {
+      const w = g.works && g.works.get(id);
+      return !!w && w.no === no && (w.from === d.clientId || d.fileFrom === g.key) && !list.some(x => x !== d && x.clientId === g.key && (x.sourceId || x.id) === id);
+    });
+  const to = more.find(g => g.key === d.fileFrom && !g.works.get(id).from) || gone && more.length === 1 && more[0];
+  return to ? [d.clientId, to.key] : [d.clientId];
+};
+const lacks = (d, have, w) => teacherTime(d) > (have || 0) || !!w && penTime(d) > w.at;
+const owing = (list, guests, away) => list.filter(d => d.shelfAt || RETURNED_STATUSES.includes(d.status)).flatMap(d => devicesOf(d, list, guests, away).flatMap(key => {
+  const g = guests.find(x => x.key === key),
+    id = d.sourceId || d.id,
+    w = g && g.works && g.works.get(id);
+  if (!g || !g.times) return [];
+  const have = g.times.get(id) || 0,
+    back = RETURNED_STATUSES.includes(d.status) && d.returnedAt > (w ? w.at : have);
+  return back || (d.shelfAt || 0) > have ? [[key, d, back]] : [];
+}));
+const isMyWork = (list, mine, theirs, me) => !theirs.clientId || theirs.clientId === me || !!mine && bare(mine.name) === bare(theirs.name) && ours(list, me)(mine);
+const SEEN_KEYS = ['title', 'content', 'pics', 'book'];
+const handNo = d => numOf(signOf(SEEN_KEYS.map(k => d[k])));
+const sawIn = (d, x = d) => {
+  if (d.returnedNo !== undefined) return d.returnedNo === handNo(x);
+  const text = lastSeenText(d) || d.content;
+  return text === x.content && (text !== d.content || sameWork(x, d, SEEN_KEYS));
+};
+const handedIn = d => d.status === 'submitted' || (d.handed !== undefined ? d.handed === handNo(d) : (d.returnedNo !== undefined || d.returnedAt > written(d)) && sawIn(d));
+const handMark = d => handedIn(d) ? handNo(d) : d.handed || 0;
+const behind = (mine, done, me) => written(done) > written(mine) && (handedIn(mine) || !!mine.clientId && mine.clientId !== me);
+const acceptReturn = (mine, theirs, me) => {
+  const d = fromTeacher(mine, theirs),
+    apart = !!mine && !sameWork(theirs, mine, SEEN_KEYS);
+  const before = apart && theirs.status === 'completed' && (doneApart(mine) || isFresh(mine, theirs) && (mine.status === 'submitted' || !justTyped(theirs, mine)));
+  d.elsewhere = apart && theirs.clientId && theirs.clientId !== me ? theirs.status : before ? 'before' : undefined;
+  if (apart || theirs.status !== 'draft') d.handed = !apart && (theirs.status === 'submitted' || sawIn(theirs)) ? handNo(d) : handMark(mine || d);
+  if (d.elsewhere && d.status === 'completed' && mine.status !== 'completed' && !behind(mine, theirs, me)) d.status = 'rework';
+  return d;
+};
+const doneApart = d => d.elsewhere === 'completed' || d.elsewhere === 'before';
+const metStatus = d => doneApart(d) ? 'completed' : d.status === 'completed' ? d.elsewhere : d.status;
+const admitFile = raw => {
+  const w = withReturnTime(admitDraft(raw)),
+    d = {
+      ...w,
+      status: w.status !== 'submitted' ? w.status : w.returnedAt ? 'rework' : 'draft',
+      handed: handMark(w)
+    };
+  if (!raw.elsewhere) return [d, d];
+  const elsewhere = [...DRAFT_STATUSES, 'before'].find(x => x === raw.elsewhere);
+  if (!elsewhere || !raw.seen || !str(raw.seen.clientId)) return [d, null];
+  const part = x => Object.fromEntries([...SEEN_KEYS, 'clientId', 'updatedTimestamp'].map(k => [k, x[k]]));
+  return [{
+    ...d,
+    elsewhere
+  }, {
+    ...d,
+    ...part(admitDraft({
+      ...raw,
+      ...part(raw.seen)
+    })),
+    status: doneApart(raw) ? 'completed' : elsewhere
+  }];
+};
+const openCopy = (mine, d, me, seen = d) => {
+  if (written(d) <= written(mine) && penTime(d) > penTime(mine)) {
+    if (!seen) return mine;
+    const x = acceptReturn(mine, seen, me),
+      sent = mine.status === 'submitted' && written(seen) <= written(mine) && !sawIn(seen, mine);
+    return {
+      ...x,
+      status: sent ? 'submitted' : x.status,
+      gotAt: d.gotAt,
+      ...(laterShelf(mine, d) || shelfPart(mine))
+    };
+  }
+  const one = joinCopies(mine, d);
+  return one.status === 'completed' && mine.status === 'completed' && d.status !== 'completed' && written(d) > written(mine) && (doneApart(mine) || !sameWork(d, mine, SEEN_KEYS)) ? {
+    ...one,
+    status: 'rework',
+    elsewhere: mine.elsewhere || 'before'
+  } : one;
+};
+const seenBy = (mine, x, d, seen) => {
+  if (!x.elsewhere) return null;
+  const lead = mine ? penTime(d) - penTime(mine) || written(d) - written(mine) : 1;
+  return lead > 0 ? seen : mine.elsewhere ? null : mine;
+};
+const twinOf = d => normalizeDraft({
+  id: uuid(),
+  ...Object.fromEntries(OWN_KEYS.map(k => [k, d[k]]))
+});
+const keepOld = (old, next, me) => {
+  const have = new Set(picIdsOf(next)),
+    stay = next.status === 'completed' && old.status !== 'completed' && hasWriting(old) && !sameWork(old, next, SEEN_KEYS) && !behind(old, next, me);
+  return stay || !picIdsOf(old).every(id => have.has(id)) ? {
+    ...twinOf(old),
+    clientId: old.clientId,
+    fileFrom: old.fileFrom,
+    updatedTimestamp: old.updatedTimestamp,
+    deletedAt: stay ? old.deletedAt : Date.now()
+  } : null;
 };
 const lastSeenText = d => typeof d.returnedText === 'string' ? d.returnedText : parseCorrectionData(d.correction, '').baseText;
 const pack = (baseText, items) => JSON.stringify({
@@ -785,38 +999,47 @@ const editMarks = (draft, adjusted, change) => {
   const out = {
     ...draft,
     correction: pack(draft.content, change(adjusted)),
-    teacherAt: Date.now()
+    teacherAt: touchTime(draft)
   };
   if (before && before !== draft.content && out.returnedText === undefined) out.returnedText = before;
   return out;
 };
 const giveBack = (draft, status, adjusted) => {
-  const out = {
-    ...draft,
-    status,
-    returnedAt: Date.now(),
-    teacherAt: Date.now(),
-    gotAt: undefined
-  };
+  const at = touchTime(draft),
+    out = {
+      ...draft,
+      status,
+      returnedAt: at,
+      teacherAt: at,
+      gotAt: undefined,
+      returnedNo: handNo(draft)
+    };
   out.correction = pack(draft.content, draft.correction ? adjusted : []);
   out.returnedText = undefined;
   return status === 'completed' && out.pub ? publish(out) : out;
 };
-const mergeLists = (mine, theirs) => {
+const mergeLists = (mine, theirs, kid) => {
   const map = new Map(mine.map(d => [d.id, d]));
   let added = 0,
-    renewed = 0;
-  for (const d of theirs) {
-    const m = map.get(d.id),
-      one = m ? joinDesk(m, d) : d;
-    if (one === m) continue;
+    renewed = 0,
+    same = 0;
+  for (const x of theirs) {
+    const c = kid ? claim(Array.from(map.values()), x) : x,
+      d = kid ? fromStudent(undefined, c) : c,
+      m = map.get(d.id),
+      one = !m ? d : kid && m.status !== 'draft' ? fromFile(m, c) : joinDesk(m, d);
+    if (one === m) {
+      same++;
+      continue;
+    }
     map.set(d.id, one);
     if (m) renewed++;else added++;
   }
   return {
     list: Array.from(map.values()),
     added,
-    renewed
+    renewed,
+    same
   };
 };
 const GONE_DAYS = 370;
@@ -1112,6 +1335,7 @@ const NOTES = ['最後まで、よくがんばって書けました。', '読ん
 const LINK_VERSION = 2;
 const PING = 15000;
 const SILENT = 45000;
+const AWAY = 60000;
 const RING = 5000;
 const WAITS = [1000, 2000, 4000, 8000, 15000, 30000];
 const waitFor = n => WAITS[Math.min(n, WAITS.length - 1)] * (0.7 + Math.random() * 0.6);
@@ -1130,6 +1354,7 @@ class RoomHost {
       onRoom() {},
       onGuests() {},
       onMessage() {},
+      onBeat() {},
       hello: () => null,
       ...o
     });
@@ -1143,6 +1368,8 @@ class RoomHost {
     this.why = '';
     this.changed = false;
     this.tries = 0;
+    this.since = 0;
+    this.left = new Map();
     clearTimeout(this.timer);
     clearTimeout(this.slow);
     clearInterval(this.beat);
@@ -1187,6 +1414,7 @@ class RoomHost {
       if (mine()) {
         opened = true;
         this.tries = 0;
+        this.since = Date.now();
         clearTimeout(this.slow);
         this.say('open');
       }
@@ -1269,10 +1497,7 @@ class RoomHost {
       this.onMessage(d, g);
     });
     const gone = () => {
-      if (this.guests.get(g.key) === g) {
-        this.guests.delete(g.key);
-        this.tell();
-      }
+      if (this.guests.get(g.key) === g) this.lose(g);
     };
     conn.on('close', gone);
     conn.on('error', gone);
@@ -1281,11 +1506,21 @@ class RoomHost {
     const now = Date.now(),
       late = now - this.swept > PING * 2;
     this.swept = now;
+    if (late) this.since = now;
     for (const g of this.guests.values()) if (late) g.at = now;else if (g.v >= 2 && now - g.at > SILENT) {
-      this.guests.delete(g.key);
+      this.lose(g);
       drop(g.conn, 'close');
-      this.tell();
     }
+    this.onBeat();
+  }
+  lose(g) {
+    this.guests.delete(g.key);
+    this.left.set(g.key, Date.now());
+    this.tell();
+  }
+  away(key) {
+    const p = this.peer;
+    return !this.guests.has(key) && !!p && p.open && !p.disconnected && Date.now() - Math.max(this.since, this.left.get(key) || 0) > AWAY;
   }
   post(g, data) {
     if (!g || !g.conn.open) return false;
@@ -1387,7 +1622,7 @@ class RoomGuest {
     if (!w) return;
     this.hang();
     this.say(w.first ? 'calling' : 'again');
-    this.wait = setTimeout(() => this.fail('silent'), 15000);
+    this.clock();
     this.dials = 0;
     const p = this.peer;
     if (p && p.open && !p.disconnected && !p.destroyed) {
@@ -1467,13 +1702,20 @@ class RoomGuest {
     c.on('close', lost);
     c.on('error', lost);
   }
+  clock() {
+    clearTimeout(this.wait);
+    this.wait = setTimeout(() => this.fail('silent'), 15000);
+  }
   redial() {
     const c = this.conn,
       p = this.peer;
     clearTimeout(this.ring);
     this.conn = null;
     drop(c, 'close');
-    if (this.want && p && p.open && !p.disconnected && !p.destroyed) this.dial(p, this.want);
+    if (this.want && p && p.open && !p.disconnected && !p.destroyed) {
+      this.clock();
+      this.dial(p, this.want);
+    }
   }
   fail(why) {
     const w = this.want;
@@ -2192,6 +2434,7 @@ const canPut = d => d.status === 'submitted' || d.status === 'completed';
 const shelfState = d => !d || !d.pub ? '' : !canPut(d) ? 'redo' : d.pub.seen === lookKey(d) ? 'out' : 'again';
 const isOut = d => shelfState(d) === 'out';
 const outWorks = db => db.filter(isOut).sort((a, b) => a.pub.at - b.pub.at);
+const shelfTime = (d, now) => Math.max(now, 1 + Math.max(d.shelfAt || 0, d.teacherAt || 0, d.returnedAt || 0));
 const publish = (d, now = Date.now()) => isOut(d) ? d : setPub(d, {
   id: uuid(),
   at: now,
@@ -2201,17 +2444,23 @@ const publish = (d, now = Date.now()) => isOut(d) ? d : setPub(d, {
 const unpublish = ({
   pub,
   ...d
-}, now = Date.now()) => pub ? {
-  ...d,
-  pubAt: now,
-  shelfAt: now
-} : d;
-const setPub = (d, pub, now = Date.now()) => ({
-  ...d,
-  pub,
-  pubAt: now,
-  shelfAt: now
-});
+}, now = Date.now()) => {
+  const at = shelfTime(d, now);
+  return pub ? {
+    ...d,
+    pubAt: at,
+    shelfAt: at
+  } : d;
+};
+const setPub = (d, pub, now = Date.now()) => {
+  const at = shelfTime(d, now);
+  return {
+    ...d,
+    pub,
+    pubAt: at,
+    shelfAt: at
+  };
+};
 const voicesOf = (d, names = true) => (d.voices || []).filter(v => v.ok).map(v => ({
   id: v.id,
   name: names ? v.name : '',
@@ -2220,14 +2469,14 @@ const voicesOf = (d, names = true) => (d.voices || []).filter(v => v.ok).map(v =
   ok: true
 }));
 const coverOf = d => (d.pics || []).filter(p => p.page === 1);
-const cardOf = (d, rule, key) => ({
+const cardOf = (d, rule, mine = false) => ({
   id: d.pub.id,
   title: d.title,
   name: rule.names ? d.name : '',
   look: bookOf(d),
   pics: coverOf(d),
   voices: (d.voices || []).filter(v => v.ok).length,
-  mine: !!key && d.clientId === key
+  mine
 });
 const toBook = (d, rule) => ({
   id: d.pub.id,
@@ -2315,7 +2564,7 @@ const addVoice = (d, {
         ok,
         from: who
       }]),
-      shelfAt: now
+      shelfAt: shelfTime(d, now)
     }
   };
 };
@@ -2325,19 +2574,19 @@ const showVoice = (d, id, now = Date.now()) => ({
     ...v,
     ok: true
   } : v),
-  shelfAt: now
+  shelfAt: shelfTime(d, now)
 });
 const dropVoice = (d, id, now = Date.now()) => ({
   ...d,
   voices: (d.voices || []).filter(v => v.id !== id),
   dropped: normalizeDropped([...(d.dropped || []), id]),
-  shelfAt: now
+  shelfAt: shelfTime(d, now)
 });
 const undropVoice = (d, v, now = Date.now()) => ({
   ...d,
   voices: normalizeVoices([...(d.voices || []), v].sort((a, b) => a.at - b.at)),
   dropped: (d.dropped || []).filter(id => id !== v.id),
-  shelfAt: now
+  shelfAt: shelfTime(d, now)
 });
 const waitingVoices = db => db.flatMap(d => (d.voices || []).filter(v => !v.ok).map(v => ({
   d,
@@ -2911,8 +3160,11 @@ const Toast = ({
   }, furi(toast.message)), toast.act && React.createElement("button", {
     type: "button",
     onClick: () => {
-      toast.act.run();
+      const {
+        act
+      } = toast;
       onClose();
+      act.run();
     },
     className: "shrink-0 min-h-[48px] px-3 rounded-xl bg-white text-slate-900 font-bold"
   }, furi(toast.act.label)), React.createElement("button", {
@@ -3949,11 +4201,12 @@ const savePack = async (name, head, {
   books = []
 }) => {
   const pics = picIdsOf(...drafts, ...books),
-    lost = (await PICS.missing(pics)).length;
+    lost = (await PICS.missing(pics)).length,
+    more = picIdsOf(...drafts.map(d => d.seen || {}));
   downloadParts(name, await makePack(head, {
     drafts,
     books,
-    pics
+    pics: [...new Set([...pics, ...more])]
   }, id => PICS.get(id)));
   return lost;
 };
@@ -4600,6 +4853,7 @@ const useRoom = h => {
       now.current.onRoom(r);
     },
     onMessage: (d, g) => now.current.onMessage(d, g),
+    onBeat: () => now.current.onBeat(),
     hello: () => now.current.hello()
   });
   useEffect(() => {
@@ -5206,6 +5460,23 @@ const MarkCard = ({
     className: "flex-1"
   }, furi(done))));
 };
+const Elsewhere = ({
+  d,
+  onOpen
+}) => {
+  const Row = onOpen ? 'button' : 'p';
+  return React.createElement(Row, {
+    ...(onOpen && {
+      type: 'button',
+      onClick: onOpen
+    }),
+    className: `w-full min-h-[48px] flex items-center gap-2 px-3 py-1 rounded-xl bg-amber-50 border border-amber-300 text-left text-sm font-bold text-amber-950 leading-loose ${onOpen ? 'hover:bg-amber-100' : ''}`
+  }, React.createElement("span", {
+    className: "flex-1 min-w-0"
+  }, furi(`{先生|せんせい}が ${doneApart(d) ? '「{完了|かんりょう}」に した' : '見た'}のは、${d.elsewhere === 'before' ? '{前|まえ}に {出|だ}した' : 'べつの{端末|たんまつ}の'} {作品|さくひん}です。`)), onOpen && React.createElement("span", {
+    className: "shrink-0 underline underline-offset-4"
+  }, "\u898B\u308B"));
+};
 const PlanPanel = ({
   memo,
   onChange,
@@ -5771,21 +6042,59 @@ const WorksModal = ({
     className: "w-full mt-3"
   }, furi('ごみ{箱|ばこ}を からに する')));
 };
+const partOf = x => ({
+  content: x.text,
+  ...(x.pics && {
+    title: x.title,
+    pics: x.pics.length ? x.pics : undefined,
+    book: x.book || undefined
+  })
+});
+const wholeOf = d => ({
+  title: d.title,
+  pics: d.pics || NONE,
+  book: d.book || null
+});
+const seenItem = (d, all = load(HISTORY_KEY, [])) => d.elsewhere ? all.find(x => x.id === d.id && x.elsewhere) : undefined;
+const oldOnes = (d, locked) => {
+  const all = load(HISTORY_KEY, []).filter(x => x.id === d.id),
+    top = seenItem(d, all);
+  return all.map(x => x === top ? {
+    ...x,
+    seen: true,
+    done: doneApart(d)
+  } : x).filter(x => (x.seen || !locked) && !sameWork({
+    ...d,
+    ...partOf(x)
+  }, d, SEEN_KEYS));
+};
+const meet = d => {
+  const x = seenItem(d);
+  return x && sameWork({
+    ...d,
+    ...partOf(x)
+  }, d, SEEN_KEYS) ? {
+    ...d,
+    elsewhere: undefined,
+    status: metStatus(d)
+  } : d;
+};
 const HistoryModal = ({
   isOpen,
   onClose,
   items,
-  onPick
+  onPick,
+  locked
 }) => React.createElement(Modal, {
   isOpen: isOpen,
   onClose: onClose,
-  title: furi('{前|まえ}の文に もどす'),
+  title: furi(locked ? '{先生|せんせい}が 見た {作品|さくひん}' : '{前|まえ}の文に もどす'),
   maxWidth: "max-w-lg"
 }, items.length === 0 ? React.createElement("p", {
   className: "py-6 text-center text-slate-700 leading-loose"
 }, furi('まだ {控|ひか}えが ありません。{書|か}いていると、ときどき じどうで とっておきます。')) : React.createElement(React.Fragment, null, React.createElement("p", {
   className: "mb-3 text-slate-700 leading-loose"
-}, furi('えらぶと、作文が そのときの文に もどります。いまの文も、ここに のこります。')), React.createElement("ul", {
+}, furi(locked ? 'えらぶと、この{端末|たんまつ}の {作品|さくひん}も、{先生|せんせい}が 見た ほうに なります。' : 'えらぶと、作文が そのときの文に もどります。いまの文も、ここに のこります。')), React.createElement("ul", {
   className: "space-y-2"
 }, items.map((x, i) => React.createElement("li", {
   key: i
@@ -5793,9 +6102,13 @@ const HistoryModal = ({
   type: "button",
   onClick: () => onPick(x),
   className: "w-full min-h-[48px] px-3 py-2 text-left rounded-xl border border-slate-300 hover:bg-orange-50"
-}, React.createElement("b", null, ago(x.at)), React.createElement("span", {
+}, React.createElement("b", null, x.elsewhere ? furi(x.elsewhere === 'before' ? '{前|まえ}に {出|だ}した {作品|さくひん}' : 'べつの{端末|たんまつ}の {作品|さくひん}') : ago(x.at)), React.createElement("span", {
   className: "ml-2 text-sm"
-}, countChars(x.text), "\u5B57"), React.createElement("span", {
+}, countChars(x.text), "\u5B57", x.pics && x.pics.length ? furi(`・さし{絵|え} ${x.pics.length}まい`) : ''), x.pics && React.createElement("span", {
+  className: "block text-sm font-bold break-all"
+}, x.title || 'だいめい なし'), x.done && !locked && React.createElement("span", {
+  className: "block text-sm font-bold text-emerald-900"
+}, furi('えらぶと「{完了|かんりょう}」に なります。いまの ぶんは「{作品|さくひん}」に のこります。')), React.createElement("span", {
   className: "block text-sm text-slate-700 line-clamp-2"
 }, "\u2026", x.text.trim().slice(-70))))))));
 const StudentSettings = ({
@@ -5964,7 +6277,7 @@ const StudentApp = ({
     timer = useRef(0),
     dirtyAt = useRef(0),
     waiting = useRef(null),
-    busy = useRef(false);
+    busy = useRef('');
   const past = useRef({
     back: [],
     fwd: [],
@@ -5996,7 +6309,7 @@ const StudentApp = ({
         deletedAt: undefined
       } : joinCopies({
         ...d,
-        updatedTimestamp: Date.now()
+        updatedTimestamp: timeAfter(x.updatedTimestamp)
       }, x)
     });
   };
@@ -6012,20 +6325,27 @@ const StudentApp = ({
       if (shelf.owed) store();
     }
   });
-  const remember = (text, id = now.current.draft.id) => {
+  const remember = (text, id = now.current.draft.id, more) => {
     save(HISTORY_KEY, addHistory(load(HISTORY_KEY, []), {
       id,
       at: Date.now(),
-      text
+      text,
+      ...more
     }));
   };
+  const rememberSeen = (d, elsewhere) => remember(d.content, d.id, {
+    elsewhere,
+    ...wholeOf(d),
+    by: d.clientId,
+    written: d.updatedTimestamp
+  });
   const commit = () => {
     clearTimeout(timer.current);
     dirtyAt.current = 0;
     if (now.current.saved) return;
     const d = {
       ...now.current.draft,
-      ...stampTime(),
+      ...stampTime(now.current.draft),
       clientId,
       paper: paperOf(paper),
       deletedAt: undefined
@@ -6042,20 +6362,20 @@ const StudentApp = ({
   };
   const sendLive = () => {
     const d = now.current.draft;
-    if (guest.v < 2 || busy.current || isLocked(d) || !(hasWriting(d) || d.name)) return;
+    if (guest.v < 2 || busy.current || isLocked(d) || !(hasWriting(d) || d.name) || justLooking(now.current.list, d, clientId)) return;
     guest.send({
       type: 'submission',
       data: {
-        ...d,
-        clientId,
+        ...forTeacher(now.current.list, d, clientId),
+        clientId: d.clientId || clientId,
         paper: paperOf(paper),
         updatedTimestamp: d.updatedTimestamp || Date.now()
       }
     });
   };
-  const edit = patch => {
+  const edit = (patch, open) => {
     const d = now.current.draft;
-    if (isLocked(d) || busy.current) return;
+    if (isLocked(d) && !open || busy.current) return;
     put({
       draft: {
         ...d,
@@ -6068,10 +6388,13 @@ const StudentApp = ({
     clearTimeout(timer.current);
     timer.current = setTimeout(commit, Math.min(600, Math.max(0, dirtyAt.current + 4000 - Date.now())));
   };
-  const write = (text, more) => {
-    const content = capText(text),
-      before = now.current.draft.content,
-      p = past.current,
+  const write = (content, more, open) => {
+    const before = now.current.draft.content;
+    if (content.length > before.length && capText(content) !== content) {
+      toast('{長|なが}すぎて、{入|はい}りませんでした', 'error');
+      return;
+    }
+    const p = past.current,
       t = Date.now(),
       last = p.back[p.back.length - 1];
     if (last === undefined || t - p.at > 1200 || Math.abs(before.length - last.length) >= 20 || before.length - content.length >= 10) {
@@ -6084,7 +6407,7 @@ const StudentApp = ({
     edit({
       content,
       ...more
-    });
+    }, open);
   };
   const step = (from, to) => {
     const p = past.current,
@@ -6190,13 +6513,13 @@ const StudentApp = ({
     });
     setTimeout(() => titleBox.current && titleBox.current.focus(), 50);
   };
-  const revert = (id, run) => {
+  const revert = (id, run, open) => {
     if (now.current.draft.id !== id) {
       const d = now.current.list.find(x => x.id === id && !x.deletedAt);
       if (!d) return;
       openWork(d);
     }
-    if (isLocked(now.current.draft) || busy.current) toast('いまは {直|なお}せないので、もどせませんでした', 'info');else run(now.current.draft);
+    if (isLocked(now.current.draft) && !open || busy.current) toast('いまは {直|なお}せないので、もどせませんでした', 'info');else run(now.current.draft);
   };
   const alter = (id, make) => {
     const mine = now.current.draft.id === id,
@@ -6208,23 +6531,54 @@ const StudentApp = ({
         list: upsert(now.current.list, {
           ...d,
           ...patch,
-          ...stampTime()
+          ...stampTime(d),
+          clientId
         })
       });
       store();
     }
     return true;
   };
-  const twinOf = d => normalizeDraft({
-    id: uuid(),
-    title: d.title,
-    class: d.class,
-    name: d.name,
-    content: d.content,
-    memo: d.memo,
-    pics: d.pics,
-    book: d.book
-  });
+  const unkeep = x => {
+    const y = x && !x.deletedAt && now.current.list.find(z => z.id === x.id);
+    if (y && sameWork(y, x, OWN_KEYS)) {
+      put({
+        list: now.current.list.filter(z => z !== y)
+      });
+      store();
+    }
+  };
+  const pickOld = (d, x) => {
+    const next = meet({
+        ...d,
+        ...partOf(x)
+      }),
+      met = next.elsewhere !== d.elsewhere,
+      part = {
+        ...partOf(x),
+        ...(met && {
+          elsewhere: undefined,
+          status: next.status
+        })
+      },
+      old = keepOld(d, next, clientId);
+    if (old) {
+      put({
+        list: [old, ...now.current.list]
+      });
+      store();
+    }
+    moveCaret(x.text.length);
+    write(x.text, part, met);
+    remember(d.content, d.id, x.pics && wholeOf(d));
+    toast(met ? `{先生|せんせい}が 見た ほうに しました。${old ? `さっきの {作品|さくひん}は${old.deletedAt ? '、ごみ{箱|ばこ}' : '「{作品|さくひん}」'}に あります。` : ''}` : '{前|まえ}の文に もどしました', 'success', {
+      label: '{取|と}り{消|け}す',
+      run: () => revert(d.id, () => {
+        write(d.content, Object.fromEntries(Object.keys(part).map(k => [k, d[k]])), met);
+        unkeep(old);
+      }, met)
+    });
+  };
   const copy = d => {
     const c = twinOf(d);
     show(c);
@@ -6282,10 +6636,21 @@ const StudentApp = ({
   };
   const exportWork = async d => {
     if (picsComing()) return;
+    const s = seenItem(d),
+      data = {
+        ...forTeacher(now.current.list, d, clientId),
+        ...(s && {
+          seen: {
+            ...partOf(s),
+            clientId: s.by,
+            updatedTimestamp: s.written
+          }
+        })
+      };
     const lost = await savePack(`${d.name || 'なまえなし'}_${d.title || '作文'}.json`, {
       kind: 'work'
     }, {
-      drafts: [d]
+      drafts: [data]
     });
     toast(lost ? `ファイルに しました。でも、さし{絵|え}が ${lost}まい 見つからず、{入|い}っていません。` : 'ファイルに しました。ダウンロードの フォルダーに あります。', lost ? 'error' : 'success');
   };
@@ -6302,7 +6667,7 @@ const StudentApp = ({
       tell('{学級文庫|がっきゅうぶんこ}を {入|い}れました。ネットが なくても {読|よ}めます。');
     } else if (how.includes('full')) toast('この{端末|たんまつ}が いっぱいで、{学級文庫|がっきゅうぶんこ}を しまえませんでした', 'error');
     if (how.some(x => x !== 'none') && packs.length === shelfs.length) return;
-    const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(d => withReturnTime(admitDraft(d)));
+    const works = packs.flatMap(x => x.pack.drafts).filter(d => typeof d.content === 'string').map(admitFile);
     if (!works.length) {
       toast('この ファイルは {開|ひら}けませんでした', 'error');
       return;
@@ -6311,16 +6676,12 @@ const StudentApp = ({
     const from = now.current.draft,
       done = [],
       kept = [],
-      undo = [];
-    let list = now.current.list,
-      binned = false;
-    for (const w of works) {
-      const d = w.status === 'submitted' ? {
-          ...w,
-          status: w.returnedAt ? 'rework' : 'draft'
-        } : w,
-        mine = list.find(x => x.id === d.id);
-      const x = mine ? joinCopies(mine, d) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? {
+      undo = [],
+      spare = [];
+    let list = now.current.list;
+    for (const [d, seen] of works) {
+      const mine = list.find(x => x.id === d.id);
+      let x = mine ? openCopy(mine, d, clientId, seen) : d.status === 'draft' && !d.name.trim() && !teacherTime(d) ? {
         ...d,
         id: uuid(),
         class: d.class || from.class,
@@ -6328,21 +6689,21 @@ const StudentApp = ({
       } : d;
       if (x === mine && !mine.deletedAt) kept.push(d);
       if (mine && !sameWork(x, mine, OWN_KEYS)) {
-        if (x.content !== mine.content) remember(mine.content, mine.id);
+        if (!sameWork(x, mine, SEEN_KEYS)) remember(mine.content, mine.id, wholeOf(mine));
         undo.push(mine);
-        const have = new Set(picIdsOf(x));
-        if (picIdsOf(mine).some(id => !have.has(id))) {
-          binned = true;
-          list = [{
-            ...twinOf(mine),
-            updatedTimestamp: mine.updatedTimestamp,
-            deletedAt: Date.now()
-          }, ...list];
-        }
+      }
+      const shown = seenBy(mine, x, d, seen);
+      if (shown) rememberSeen(shown, x.elsewhere);
+      x = meet(x);
+      const old = mine && keepOld(mine, x, clientId);
+      if (old) {
+        spare.push(old);
+        list = [old, ...list];
       }
       const next = {
         ...x,
-        deletedAt: undefined
+        deletedAt: undefined,
+        fileFrom: d.clientId && d.clientId !== clientId ? d.clientId : x.fileFrom
       };
       list = upsert(list, next);
       done.push(next);
@@ -6352,18 +6713,25 @@ const StudentApp = ({
     });
     store();
     openWork(done[0]);
+    if (guest.state === 'on') for (const m of guest.greet()) guest.send(m);
     if (kept.length === works.length) toast('この{端末|たんまつ}の {作品|さくひん}のほうが {新|あたら}しいか、同じでした。そのままに しました。', 'info', {
       label: 'べつの{作品|さくひん}で {開|ひら}く',
       run: () => {
         const w = kept[0];
         copy(w);
       }
-    });else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${binned ? 'この{端末|たんまつ}に あった ほうは、ごみ{箱|ばこ}に あります。' : undo.some(d => d.content !== list.find(x => x.id === d.id).content) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success', works.length === 1 ? {
+    });else if (undo.length) tell(`ファイルの {作品|さくひん}に しました。${spare.length ? `この{端末|たんまつ}に あった ほうは${spare.every(x => x.deletedAt) ? '、ごみ{箱|ばこ}' : '「{作品|さくひん}」'}に あります。` : undo.some(d => {
+      const x = list.find(y => y.id === d.id);
+      return !isLocked(x) && d.content !== x.content;
+    }) ? 'この{端末|たんまつ}に あった文は「{前|まえ}の文に もどす」に あります。' : ''}`, 'success', works.length === 1 ? {
       label: 'もどす',
-      run: () => revert(undo[0].id, () => write(undo[0].content, Object.fromEntries(OWN_KEYS.map(k => [k, undo[0][k]]))))
+      run: () => revert(undo[0].id, () => {
+        write(undo[0].content, Object.fromEntries([...OWN_KEYS, 'elsewhere', 'status', 'handed'].map(k => [k, undo[0][k]])), true);
+        unkeep(spare[0]);
+      }, true)
     } : undefined);else tell(works.length > 1 ? `${works.length}こ {読|よ}みこみました。` : '{読|よ}みこみました。');
   };
-  const isMine = id => [now.current.draft, ...now.current.list].some(d => (d.pics || NONE).some(p => p.pic === id));
+  const isMine = id => picIdsOf(now.current.draft, ...now.current.list, ...load(HISTORY_KEY, [])).includes(id);
   const mails = useRef(null);
   if (!mails.current) mails.current = new PicMail({
     send: m => guest.send(m),
@@ -6406,14 +6774,17 @@ const StudentApp = ({
   }, []);
   const takeReturn = raw => {
     if (!raw || typeof raw !== 'object' || !str(raw.id)) return;
+    if (now.current.draft.id === raw.id) commit();
     const theirs = withReturnTime(admitDraft(guest.v < 2 ? {
         ...raw,
         returnedAt: undefined,
         teacherAt: undefined
       } : raw)),
       mine = now.current.draft.id === theirs.id ? now.current.draft : now.current.list.find(x => x.id === theirs.id);
+    if (!isMyWork(now.current.list, mine, theirs, clientId)) return;
     const active = now.current.draft.id === theirs.id,
-      d = fromTeacher(mine, theirs);
+      d = acceptReturn(mine, theirs, clientId);
+    if (d.elsewhere) rememberSeen(theirs, d.elsewhere);
     const back = isReturned(d) && d.returnedAt !== (mine && mine.returnedAt);
     if (back) d.deletedAt = undefined;
     const more = parseCorrectionData(d.correction, '').items.length > parseCorrectionData(mine && mine.correction, '').items.length;
@@ -6424,12 +6795,19 @@ const StudentApp = ({
       } : {})
     });
     store();
-    PICS.missing(picIdsOf(d)).then(ids => mail.need(ids));
+    PICS.missing(picIdsOf(d, d.elsewhere ? theirs : null)).then(ids => mail.need(ids));
     const heard = (d.voices || NONE).length - (mine && mine.voices || NONE).length;
     if (d.returnedAt) guest.send({
       type: 'got',
       id: d.id,
       at: theirs.returnedAt || 0
+    });
+    if (guest.v >= 2 && busy.current !== d.id && back && mine && d.status === 'completed' && !d.elsewhere && !sameWork(d, theirs, SEEN_KEYS)) guest.send({
+      type: 'submission',
+      data: {
+        ...forTeacher(now.current.list, d, clientId),
+        clientId
+      }
     });
     if (back && active) {
       setPanel('marks');
@@ -6471,7 +6849,8 @@ const StudentApp = ({
         type: 'sync_request',
         clientId,
         draftsInfo: info,
-        teacherInfo
+        teacherInfo,
+        works: holding(now.current.list, clientId)
       }];
     },
     onMessage: m => {
@@ -6479,7 +6858,7 @@ const StudentApp = ({
       if (m.type === 'return') takeReturn(m.data);else if (m.type === 'pics') toast('さし{絵|え}も、ぜんぶ とどきました！');else if (m.type === 'room') {
         setKlass(normalizeClassInfo(m));
         if (m.hi) {
-          if (waiting.current) waiting.current.again();else sendLive();
+          if (waiting.current) waiting.current.again();else if (now.current.saved) sendLive();else commit();
         }
       } else if (!waiting.current || waiting.current.id !== m.id) return;else if (m.type === 'part') waiting.current.more(Math.max(0, Number(m.left) || 0));else if (m.type === 'ack' || m.type === 'full') waiting.current.done(m.type === 'ack' ? '' : 'full', Number(m.lost) || 0);
     },
@@ -6503,7 +6882,7 @@ const StudentApp = ({
   const deliver = async d => {
     const m = {
       type: 'submission',
-      data: d
+      data: forTeacher(now.current.list, d, clientId)
     };
     while (guest.v < 2 && guest.state === 'on' && Date.now() - guest.since < 1500) await new Promise(r => setTimeout(r, 50));
     if (!guest.send(m)) return 'silent';
@@ -6543,15 +6922,16 @@ const StudentApp = ({
     const d = {
       ...now.current.draft,
       status: 'submitted',
-      ...stampTime(),
+      ...stampTime(now.current.draft),
       clientId,
-      paper: paperOf(paper)
+      paper: paperOf(paper),
+      elsewhere: undefined
     };
-    busy.current = true;
+    busy.current = d.id;
     setSending(true);
     setPanel(null);
     const why = await deliver(d);
-    busy.current = false;
+    busy.current = '';
     setSending(false);
     if (why === 'full') {
       toast('{先生|せんせい}の {端末|たんまつ}が いっぱいで、しまえませんでした。{先生|せんせい}に 知らせてください。', 'error');
@@ -6570,6 +6950,8 @@ const StudentApp = ({
         ...cur,
         status: 'submitted',
         clientId,
+        elsewhere: undefined,
+        handed: handNo(d),
         paper: d.paper,
         updatedAt: d.updatedAt,
         updatedTimestamp: d.updatedTimestamp
@@ -7026,7 +7408,13 @@ const StudentApp = ({
       onClose: () => setPanel(null)
     }, React.createElement("div", {
       className: "space-y-2"
-    }, deck.length > 0 && React.createElement(MarkCard, {
+    }, draft.elsewhere && React.createElement(Elsewhere, {
+      d: draft,
+      onOpen: sending || draft.status === 'submitted' ? null : () => {
+        commit();
+        setOpen('history');
+      }
+    }), deck.length > 0 && React.createElement(MarkCard, {
       marks: deck,
       at: at,
       onAt: setAt,
@@ -7226,7 +7614,7 @@ const StudentApp = ({
     draft: draft
   }), React.createElement("span", {
     className: "min-w-0"
-  }, furi(draft.status === 'submitted' ? '{先生|せんせい}が 見るのを まっています' : draft.status === 'completed' ? 'よく がんばりました！' : '赤ペンを 見て、{直|なお}そう'))), writing && !small && React.createElement("div", {
+  }, furi(draft.status === 'submitted' ? '{先生|せんせい}が 見るのを まっています' : draft.status === 'completed' ? 'よく がんばりました！' : doneApart(draft) ? 'この{作品|さくひん}は、まだ {出|だ}していません' : '赤ペンを 見て、{直|なお}そう'))), writing && !small && React.createElement("div", {
     className: "shrink-0 px-3 pt-2 flex flex-wrap gap-2 kb-hide"
   }, React.createElement("div", {
     className: `flex-[1_1_200px] min-w-0 flex gap-2 ${flat && who ? 'hidden' : ''}`
@@ -7281,8 +7669,8 @@ const StudentApp = ({
   }, "OK"))), React.createElement("div", {
     role: "group",
     "aria-label": "\u66F8\u304F\u3068\u304D\u306E\u9053\u5177",
-    className: `shrink-0 flex gap-1 px-2 py-1.5 border-b border-slate-200 ${small || flat ? 'kb-hide' : ''} ${!roomy && (making || s.full && short) ? 'hidden' : ''}`
-  }, (marks.length > 0 || draft.note || draft.stamp) && React.createElement(Tool, {
+    className: `shrink-0 flex gap-[3px] px-2 py-1.5 border-b border-slate-200 ${small || flat ? 'kb-hide' : ''} ${!roomy && (making || s.full && short) ? 'hidden' : ''}`
+  }, (marks.length > 0 || draft.note || draft.stamp || draft.elsewhere) && React.createElement(Tool, {
     icon: "bi-chat-left-text-fill",
     text: "{\u5148\u751F|\u305B\u3093\u305B\u3044}\u304B\u3089",
     badge: draft.status === 'completed' ? 0 : todo,
@@ -7439,16 +7827,11 @@ const StudentApp = ({
   }), React.createElement(HistoryModal, {
     isOpen: open === 'history',
     onClose: () => setOpen(null),
-    items: open === 'history' ? load(HISTORY_KEY, []).filter(x => x.id === draft.id && x.text !== draft.content) : NONE,
+    locked: locked,
+    items: open === 'history' ? oldOnes(draft, locked) : NONE,
     onPick: x => {
-      remember(draft.content);
-      moveCaret(x.text.length);
-      write(x.text);
       setOpen(null);
-      toast('{前|まえ}の文に もどしました', 'success', {
-        label: '{取|と}り{消|け}す',
-        run: () => step('back', 'fwd')
-      });
+      revert(draft.id, d => pickOld(d, x), x.seen);
     }
   }), React.createElement(StudentSettings, {
     isOpen: open === 'settings',
@@ -8326,6 +8709,7 @@ const MarkEditor = ({
   }))), React.createElement("textarea", {
     ref: box,
     rows: 2,
+    maxLength: WORDS_MAX,
     value: pen.text,
     onChange: e => onChange({
       text: e.target.value
@@ -8482,6 +8866,7 @@ const MarksPanel = ({
     className: "flex-1 min-w-0 text-sm font-bold text-slate-800"
   }, "\u3072\u3068\u3053\u3068", React.createElement("textarea", {
     rows: 2,
+    maxLength: WORDS_MAX,
     value: note,
     onChange: e => typeNote(e.target.value),
     onBlur: flush,
@@ -8668,8 +9053,10 @@ const TeacherApp = ({
   const [view, setView] = useState('paper'),
     [side, setSide] = useState('paper'),
     [detail, setDetail] = useState(false);
-  const [pen, setPen] = useState(null),
+  const [penBox, setPen] = useState(null),
     [on, setOn] = useState(null);
+  const pen = penBox && penBox.work === sel ? penBox : null,
+    penNow = useRef(null);
   const [open, setOpen] = useState(null);
   const [rule, setRule] = useState(() => normalizeLibraryRule(load(LIBRARY_KEY, null))),
     [isOn, setIsOn] = useState(() => !!tabGet(LIBRARY_OPEN_KEY)),
@@ -8731,7 +9118,7 @@ const TeacherApp = ({
     rule,
     isOn
   };
-  const mayGive = (key, id) => now.current.db.some(d => (d.clientId === key || shelfNow.current.isOn && isOut(d)) && (d.pics || NONE).some(p => p.pic === id));
+  const mayGive = (key, id) => now.current.db.some(d => (d.pics || NONE).some(p => p.pic === id) && (shelfNow.current.isOn && isOut(d) || near(d).includes(key)));
   const mailOf = key => {
     let m = mails.current.get(key);
     if (!m) {
@@ -8806,17 +9193,24 @@ const TeacherApp = ({
       for (const m of mails.current.values()) m.stop();
     };
   }, []);
-  const sendShelf = key => {
+  const sendShelf = (keys, changed) => {
     const {
-      rule: r,
-      isOn: on1
-    } = shelfNow.current;
-    host.send(key, {
-      type: 'books',
-      open: on1,
-      say: r.say,
-      list: on1 ? outWorks(now.current.db).map(d => cardOf(d, r, key)) : []
-    });
+        rule: r,
+        isOn: on1
+      } = shelfNow.current,
+      works = on1 ? outWorks(now.current.db).map(d => [d, near(d)]) : [];
+    for (const key of keys) {
+      const g = host.guests.get(key),
+        own = works.filter(([, to]) => to.includes(key)).map(([d]) => d.pub.id).join();
+      if (!g || changed && (g.own === undefined || g.own === own)) continue;
+      g.own = own;
+      host.send(key, {
+        type: 'books',
+        open: on1,
+        say: r.say,
+        list: works.map(([d, to]) => cardOf(d, r, to.includes(key)))
+      });
+    }
   };
   const spread = d => {
     if (shelfNow.current.isOn && isOut(d)) {
@@ -8951,17 +9345,33 @@ const TeacherApp = ({
     if (list.length) takeIn(list, true);
     for (const d of list) wantPics(d.clientId, d);
   };
-  const tell = (d, force) => {
-    const old = host.versionOf(d.clientId) < 2,
+  const tellTo = (key, d, force) => {
+    const old = host.versionOf(key) < 2,
       x = forStudent(d, shelfNow.current.rule.names);
-    if (!d.clientId || !force && old && d.status !== 'submitted') return false;
-    return host.send(d.clientId, {
+    if (!force && old && d.status !== 'submitted') return false;
+    if (!host.send(key, {
       type: 'return',
       data: old ? {
         ...x,
         updatedTimestamp: Math.max(d.updatedTimestamp || 0, d.teacherAt || 0)
       } : x
-    });
+    })) return false;
+    const {
+        works,
+        times
+      } = host.guests.get(key) || {},
+      w = works && works.get(x.id);
+    if (w) w.at = penTime(d);
+    if (times) times.set(x.id, teacherTime(d));
+    return true;
+  };
+  const online = () => Array.from(host.guests.values()).filter(g => g.conn.open),
+    away = key => host.away(key);
+  const near = d => devicesOf(d, now.current.db, online(), away);
+  const tell = (d, force) => near(d).map(key => tellTo(key, d, force)).some(Boolean);
+  const bring = list => {
+    const n = list.filter(([key, d, back]) => tellTo(key, d, true) && back).length;
+    if (n) toast(`返した作品 ${n}件を、つながった児童に届けました`, 'info');
   };
   const {
     room,
@@ -8976,6 +9386,10 @@ const TeacherApp = ({
       hi: true,
       ...klass
     }),
+    onBeat: () => {
+      bring(owing(now.current.db, online(), away));
+      sendShelf(host.guests.keys(), true);
+    },
     onRoom: r => {
       if (r.state === 'open' && r.changed) toast(`前と同じあいことばが使えなかったので、新しくなりました：${formatRoomCode(r.code)}`, 'info');else if (r.state === 'off' && r.why === 'browser') {
         setOpen(o => o === 'board' ? null : o);
@@ -8985,10 +9399,7 @@ const TeacherApp = ({
     onMessage: (m, g) => {
       if (mailOf(g.key).receive(m)) return;
       if (m.type === 'submission' && m.data && str(m.data.id)) {
-        const d = {
-          ...admitWork(m.data),
-          clientId: g.key
-        };
+        const d = admitLive(m.data, g.key);
         if (d.status !== 'submitted') {
           inbox.current.push(d);
           if (!inTimer.current) inTimer.current = setTimeout(drain, 250);
@@ -9017,19 +9428,17 @@ const TeacherApp = ({
           settle(work);
         });
       } else if (m.type === 'sync_request') {
-        const v2 = m.teacherInfo && typeof m.teacherInfo === 'object',
-          info = m.draftsInfo || {};
-        let n = 0;
-        for (const d of now.current.db) if (d.clientId === g.key) {
-          const mineAt = teacherTime(d),
-            id = d.sourceId || d.id;
-          const need = v2 ? mineAt > (m.teacherInfo[id] || 0) : isReturned(d) && Math.max(d.updatedTimestamp || 0, mineAt) > (info[id] || 0);
-          if (need && tell(d, isReturned(d)) && isReturned(d)) n++;
-        }
-        if (n) toast(`返した作品 ${n}件を、つながった児童に届けました`, 'info');
+        const info = m.draftsInfo || {};
+        g.works = m.works ? worksOf(m.works) : undefined;
+        g.times = m.teacherInfo && typeof m.teacherInfo === 'object' ? timesOf(m.teacherInfo) : undefined;
+        host.tell();
+        bring(now.current.db.filter(d => {
+          const id = d.sourceId || d.id;
+          return near(d).includes(g.key) && (g.times ? lacks(d, g.times.get(id), g.works && g.works.get(id)) : isReturned(d) && Math.max(d.updatedTimestamp || 0, teacherTime(d)) > (info[id] || 0));
+        }).map(d => [g.key, d, isReturned(d)]));
         mailOf(g.key).again();
-        wantPics(g.key, ...now.current.db.filter(d => d.clientId === g.key));
-        sendShelf(g.key);
+        wantPics(g.key, ...now.current.db.filter(d => near(d).includes(g.key)));
+        sendShelf([g.key]);
       } else if (m.type === 'read') {
         const id = str(m.id, 60),
           d = id && isOn && outWorks(now.current.db).find(x => x.pub.id === id);
@@ -9065,7 +9474,7 @@ const TeacherApp = ({
           how: r.how
         });
       } else if (m.type === 'got') {
-        const d = now.current.db.find(x => (x.sourceId || x.id) === m.id && x.clientId === g.key);
+        const d = now.current.db.find(x => (x.sourceId || x.id) === m.id && near(x).includes(g.key));
         if (d) setDb(upsert(now.current.db, {
           ...d,
           gotAt: Date.now()
@@ -9073,15 +9482,16 @@ const TeacherApp = ({
       }
     }
   });
-  const live = useMemo(() => new Set(guests.map(g => g.key)), [guests]);
+  const live = useMemo(() => new Set(db.filter(d => near(d).some(key => host.has(key))).map(d => d.id)), [db, guests]),
+    linked = useMemo(() => new Set(guests.map(g => g.key)), [guests]);
   useEffect(() => {
-    for (const [key, m] of mails.current) if (!live.has(key)) {
+    for (const [key, m] of mails.current) if (!linked.has(key)) {
       m.stop();
       mails.current.delete(key);
       readers.current.delete(key);
       for (const [work, o] of owed.current) if (o.key === key) owed.current.delete(work);
     }
-  }, [live]);
+  }, [linked]);
   const shelfSign = useMemo(() => JSON.stringify([isOn, rule, isOn ? outWorks(db).map(d => ({
       ...cardOf(d, rule),
       voices: 0,
@@ -9092,8 +9502,8 @@ const TeacherApp = ({
     if (sentSign.current === shelfSign) return undefined;
     const t = setTimeout(() => {
       sentSign.current = shelfSign;
+      sendShelf(host.guests.keys());
       for (const g of host.guests.values()) {
-        sendShelf(g.key);
         const id = readers.current.get(g.key),
           d = id && isOn && outWorks(now.current.db).find(x => x.pub.id === id);
         if (id) host.send(g.key, {
@@ -9141,14 +9551,11 @@ const TeacherApp = ({
   }, [db, tab, q, only]);
   const filtered = !!(only.klass || only.from || only.to);
   const picked = [...rows, ...db.filter(d => !rows.includes(d))].filter(d => checked.has(d.id));
-  const changed = useMemo(() => {
-    const m = {};
-    for (const d of db) if (d.correction || d.returnedText) {
-      const b = lastSeenText(d);
-      m[d.id] = !!b && b !== d.content;
-    }
-    return m;
-  }, [db]);
+  const rewritten = d => {
+    const b = d.correction || d.returnedText ? lastSeenText(d) : '';
+    return !!b && b !== d.content;
+  };
+  const changed = useMemo(() => Object.fromEntries(db.map(d => [d.id, rewritten(d)])), [db]);
   const cur = db.find(d => d.id === sel) || null;
   const marks = useMemo(() => cur ? marksOf(cur) : NONE, [cur && cur.correction, cur && cur.content]);
   const choose = id => {
@@ -9159,7 +9566,7 @@ const TeacherApp = ({
     setSide('paper');
     setDetail(true);
     setBookAt(0);
-    if (d) setView(v => listOf(d) === 'submitted' && changed[id] && d.returnedAt ? 'diff' : v === 'book' ? 'book' : 'paper');
+    if (d) setView(v => listOf(d) === 'submitted' && rewritten(d) && d.returnedAt ? 'diff' : v === 'book' ? 'book' : 'paper');
   };
   const move = step => {
     const i = rows.findIndex(d => d.id === sel),
@@ -9199,18 +9606,29 @@ const TeacherApp = ({
       base: text
     });
   }, [pen, cur && cur.content]);
+  penNow.current = {
+    pen,
+    marks
+  };
   const closePen = () => {
-    if (!pen) return;
-    const id = sel,
-      back = pen,
-      text = pen.text.trim(),
-      old = marks.find(m => m.id === pen.id);
+    const {
+      pen: back,
+      marks: all
+    } = penNow.current;
+    if (!back) return;
+    const text = back.text.trim(),
+      old = all.find(m => m.id === back.id);
     setPen(null);
+    penNow.current = {
+      pen: null,
+      marks: all
+    };
     if (text && !(old && cleanComment(old.comment).trim() === text)) toast('書きかけの赤ペンを閉じました', 'info', {
       label: 'もどす',
       run: () => {
-        if (!get(id)) return;
-        setSel(id);
+        if (!get(back.work)) return;
+        closePen();
+        setSel(back.work);
         setView('paper');
         setSide('paper');
         setDetail(true);
@@ -9261,6 +9679,7 @@ const TeacherApp = ({
     setView('paper');
     setSide('paper');
     setPen({
+      work: cur.id,
       id: m.id,
       start: m.start,
       end: m.end,
@@ -9287,11 +9706,11 @@ const TeacherApp = ({
     if (d) setOne({
       ...d,
       ...patch,
-      teacherAt: Date.now()
+      teacherAt: touchTime(d)
     });
   };
   const give = (ids, status) => {
-    let near = 0,
+    let got = 0,
       shown = 0;
     const list = now.current.db.map(d => {
       if (!ids.includes(d.id)) return d;
@@ -9300,9 +9719,9 @@ const TeacherApp = ({
       return x;
     });
     const ok = setDb(list);
-    for (const d of list) if (ids.includes(d.id) && tell(d, true)) near++;
+    for (const d of list) if (ids.includes(d.id) && tell(d, true)) got++;
     const what = status === 'completed' ? '「完了」にしました' : '「再提出」で返しました',
-      far = ids.length - near;
+      far = ids.length - got;
     const next = ids.length === 1 && rows.filter(d => d.id !== ids[0])[Math.min(Math.max(0, rows.findIndex(d => d.id === ids[0])), rows.length - 2)];
     toast(`${ids.length > 1 ? `${ids.length}件を` : ''}${what}${shown ? '。本だなにも、また出ました' : ''}${far ? `。${ids.length > 1 ? `${far}件は、` : ''}児童がつながったときに届きます` : ''}${ok ? '' : '。ただし、この端末にはしまえていません'}`, ok ? 'success' : 'error', next ? {
       label: 'つぎの作品',
@@ -9379,11 +9798,14 @@ const TeacherApp = ({
       const head = pack && pack.head || {},
         data = pack && pack.data || {},
         drafts = pack ? pack.drafts.filter(isWork) : [];
-      if (head.kind === 'backup' || Array.isArray(data.drafts)) {
-        const r = mergeLists(all, drafts.map(admitDraft));
+      const many = Array.isArray(data.drafts),
+        kid = (head.kind || data.kind) === 'work' && (many || drafts.length > 1);
+      if (head.kind === 'backup' || many || kid) {
+        const r = mergeLists(all, drafts.filter(d => !(kid && d.deletedAt)).map(kid ? x => admitWork(x) : admitDraft), kid);
         all = r.list;
         added += r.added;
         renewed += r.renewed;
+        same += r.same;
         const said = head.phrases || data.phrases;
         if (said && typeof said === 'object') {
           const n = {};
@@ -9527,7 +9949,7 @@ const TeacherApp = ({
   const sent = !cur ? null : isReturned(cur) ? React.createElement(React.Fragment, null, React.createElement("i", {
     className: `bi ${cur.gotAt ? 'bi-check-circle-fill text-emerald-700' : 'bi-send'} mr-1`,
     "aria-hidden": "true"
-  }), ago(cur.returnedAt || cur.updatedTimestamp), "\u306B\u8FD4\u3057\u307E\u3057\u305F", cur.gotAt ? '（児童に届いています）' : live.has(cur.clientId) ? '' : '（つながったときに届きます）') : listOf(cur) === 'draft' ? React.createElement(React.Fragment, null, React.createElement("i", {
+  }), ago(cur.returnedAt || cur.updatedTimestamp), "\u306B\u8FD4\u3057\u307E\u3057\u305F", cur.gotAt ? '（児童に届いています）' : live.has(cur.id) ? '' : '（つながったときに届きます）') : listOf(cur) === 'draft' ? React.createElement(React.Fragment, null, React.createElement("i", {
     className: "bi bi-pencil mr-1",
     "aria-hidden": "true"
   }), "\u5150\u7AE5\u304C\u66F8\u3044\u3066\u3044\u308B\u9014\u4E2D\u3067\u3059\uFF08", ago(cur.updatedTimestamp), "\uFF09") : null;
@@ -9844,7 +10266,7 @@ const TeacherApp = ({
     className: "flex-1 min-w-0 py-2 pr-2 text-left hover:bg-rose-50/60"
   }, React.createElement("span", {
     className: "flex items-center gap-1.5"
-  }, live.has(d.clientId) && React.createElement("i", {
+  }, live.has(d.id) && React.createElement("i", {
     className: "shrink-0 w-2.5 h-2.5 rounded-full bg-emerald-600",
     role: "img",
     "aria-label": "\u3064\u306A\u304C\u3063\u3066\u3044\u307E\u3059"
@@ -10058,6 +10480,7 @@ const TeacherApp = ({
       if (!p) closePen();
       setOn(null);
       setPen({
+        work: cur.id,
         kind: pen ? pen.kind : 'fix',
         text: p ? p.text : '',
         start,
@@ -10371,11 +10794,15 @@ const TeacherSettingsModal = ({
   }, "\u305C\u3093\u3076\u6D88\u3059")))));
 };
 const wasTeacher = () => Date.now() - Number(tabGet(MODE_KEY) || 0) < 3 * 3600000;
-const rescue = (kind, name, ...keys) => savePack(`${name}_${today()}.json`, {
-  kind
-}, {
-  drafts: keys.flatMap(k => load(k, null) || []).filter(d => d && typeof d === 'object').map(normalizeDraft)
-});
+const rescue = (kind, name, ...keys) => {
+  const all = new Map();
+  for (const d of keys.flatMap(k => load(k, null) || []).filter(x => x && typeof x === 'object').map(normalizeDraft)) all.set(d.id, all.has(d.id) ? joinCopies(d, all.get(d.id)) : d);
+  return savePack(`${name}_${today()}.json`, {
+    kind
+  }, {
+    drafts: [...all.values()]
+  });
+};
 function App() {
   const [linkCode, setLinkCode] = useState(takeRoomFromLink);
   const [mode, setMode] = useState(() => !linkCode && wasTeacher() ? 'teacher' : 'student');
@@ -10414,7 +10841,7 @@ function App() {
   }, [settings]);
   useEffect(() => {
     const t = setTimeout(async () => {
-      const works = [STUDENT_DB_KEY, TEACHER_DB_KEY].flatMap(k => {
+      const works = [STUDENT_DB_KEY, TEACHER_DB_KEY, HISTORY_KEY].flatMap(k => {
           const l = load(k, []);
           return Array.isArray(l) ? l : [];
         }),

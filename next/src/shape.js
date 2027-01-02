@@ -12,6 +12,8 @@ const listOfThings = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x ==
 export const TEXT_MAX = 60000, LINES_MAX = 2000;        // 字の数と、行の数。原稿用紙は 1 字打つたびに組み直すので、これより長いと、画面が止まって見える
 /** 長すぎる文を、入るところまでにする。改行だけが何万も来ても、止まらないように */
 export const capText = (v) => { const s = str(v, TEXT_MAX); let n = 0; return s.split('\n', LINES_MAX + 2).length <= LINES_MAX + 1 ? s : s.replace(/\n/g, () => (++n > LINES_MAX ? '' : '\n')); };
+/** 先生が書く、ひとこと・コメントの長さ。書くところの上限と、受けとるときの上限を、同じにする（ちがうと、あとで黙って切れる） */
+export const WORDS_MAX = 2000;
 
 /* ---- さし絵 ---- */
 export const PIC_MAX = 10;                       // 1 つの作品に入れられる、さし絵の数

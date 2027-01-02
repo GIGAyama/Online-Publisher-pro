@@ -23,6 +23,7 @@ import { str } from './shape.js';
 const LINK_VERSION = 2;
 const PING = 15000;            // 児童が「生きている」と知らせる間かく
 const SILENT = 45000;          // これだけ返事が無ければ、切れたとみなす
+const AWAY = 60000;            // これだけつながっていなければ、その端末は、もう使っていないとみる（つなぎ直す間かくは、長くて 40 秒ほど）
 const RING = 5000;             // 呼びかけて、これだけ返事が無ければ、1 回だけかけ直す
 const WAITS = [1000, 2000, 4000, 8000, 15000, 30000];
 const waitFor = (n) => WAITS[Math.min(n, WAITS.length - 1)] * (0.7 + Math.random() * 0.6);   // 全員が同じ瞬間に、つなぎ直さないように
@@ -30,11 +31,11 @@ const read = (raw) => { const d = typeof raw === 'string' ? safeParse(raw, null)
 const drop = (x, how) => { try { x && x[how](); } catch (e) { /* もう閉じている */ } };
 
 /** 先生の側。部屋を開いて、児童を待つ
- *  onRoom({ state: 'off'|'opening'|'open', code, why, changed })   onGuests([{ key, v }])   onMessage(data, guest)   hello() → つながった児童へ、はじめに送るもの
+ *  onRoom({ state: 'off'|'opening'|'open', code, why, changed })   onGuests([{ key, v }])   onMessage(data, guest)   onBeat() … 部屋を開いているあいだ、15 秒ごと   hello() → つながった児童へ、はじめに送るもの
  *  state が opening で why が 'net' … 仲だちのサーバーに届かない。あきらめずに、ためし続けている */
 export class RoomHost {
-    constructor(o) { Object.assign(this, { onRoom() {}, onGuests() {}, onMessage() {}, hello: () => null, ...o }); this.guests = new Map(); this.reset(); }
-    reset() { this.peer = null; this.code = ''; this.state = 'off'; this.why = ''; this.changed = false; this.tries = 0; clearTimeout(this.timer); clearTimeout(this.slow); clearInterval(this.beat); }
+    constructor(o) { Object.assign(this, { onRoom() {}, onGuests() {}, onMessage() {}, onBeat() {}, hello: () => null, ...o }); this.guests = new Map(); this.reset(); }
+    reset() { this.peer = null; this.code = ''; this.state = 'off'; this.why = ''; this.changed = false; this.tries = 0; this.since = 0; this.left = new Map(); clearTimeout(this.timer); clearTimeout(this.slow); clearInterval(this.beat); }
     say(state, why = '') { this.state = state; this.why = why; this.onRoom({ state, code: this.code, why, changed: this.changed }); }
     stuck() { if (this.state === 'opening' && !this.why) this.say('opening', 'net'); }
     tell() { this.onGuests(Array.from(this.guests.values(), g => ({ key: g.key, v: g.v }))); }
@@ -56,7 +57,7 @@ export class RoomHost {
         const mine = () => this.peer === p;
         // 一度でも開けたか。⚠️ p.destroyed では見分けられない（PeerJS は、error を知らせたあとで destroy する）
         let opened = false;
-        p.on('open', () => { if (mine()) { opened = true; this.tries = 0; clearTimeout(this.slow); this.say('open'); } });
+        p.on('open', () => { if (mine()) { opened = true; this.tries = 0; this.since = Date.now(); clearTimeout(this.slow); this.say('open'); } });
         p.on('connection', c => { if (mine()) this.welcome(c); });
         // 仲だちのサーバーとだけ切れた。いまつながっている児童はそのまま。新しく来る児童のために、同じあいことばでつなぎ直す
         p.on('disconnected', () => { if (mine() && opened) this.retry(() => { if (p.destroyed) this.start(); else if (p.disconnected) p.reconnect(); }); });
@@ -98,7 +99,7 @@ export class RoomHost {
             if (name && name !== g.key) { this.guests.delete(g.key); g.key = name; enter(); }
             this.onMessage(d, g);
         });
-        const gone = () => { if (this.guests.get(g.key) === g) { this.guests.delete(g.key); this.tell(); } };
+        const gone = () => { if (this.guests.get(g.key) === g) this.lose(g); };
         conn.on('close', gone);
         conn.on('error', gone);
     }
@@ -106,8 +107,13 @@ export class RoomHost {
     sweep() {
         const now = Date.now(), late = now - this.swept > PING * 2;     // 先生の端末のほうが眠っていた。児童のせいではない
         this.swept = now;
-        for (const g of this.guests.values()) if (late) g.at = now; else if (g.v >= 2 && now - g.at > SILENT) { this.guests.delete(g.key); drop(g.conn, 'close'); this.tell(); }
+        if (late) this.since = now;
+        for (const g of this.guests.values()) if (late) g.at = now; else if (g.v >= 2 && now - g.at > SILENT) { this.lose(g); drop(g.conn, 'close'); }
+        this.onBeat();
     }
+    lose(g) { this.guests.delete(g.key); this.left.set(g.key, Date.now()); this.tell(); }
+    /** 端末 key は、しばらくつながっていないか。部屋を開いた・開き直したばかりのとき（先生の端末が眠っていたときも）や、仲だちのサーバーと切れているときは、つなぎ直せていないだけかもしれないので、まだ「いない」とはみない */
+    away(key) { const p = this.peer; return !this.guests.has(key) && !!p && p.open && !p.disconnected && Date.now() - Math.max(this.since, this.left.get(key) || 0) > AWAY; }
     post(g, data) { if (!g || !g.conn.open) return false; try { g.conn.send(data); return true; } catch (e) { return false; } }
     send(key, data) { return this.post(this.guests.get(key), data); }
     all(data) { let n = 0; for (const g of this.guests.values()) if (this.post(g, data)) n++; return n; }
@@ -141,7 +147,7 @@ export class RoomGuest {
         if (!w) return;
         this.hang();
         this.say(w.first ? 'calling' : 'again');
-        this.wait = setTimeout(() => this.fail('silent'), 15000); this.dials = 0;
+        this.clock(); this.dials = 0;
         const p = this.peer;
         if (p && p.open && !p.disconnected && !p.destroyed) { this.dial(p, w); return; }
         drop(p, 'destroy');
@@ -184,11 +190,13 @@ export class RoomGuest {
         c.on('close', lost);
         c.on('error', lost);
     }
-    /** いまの線をやめて、新しい線でかけ直す（待つ時間は、のばさない） */
+    /** ここから 15 秒つながらなければ、わけを知らせる */
+    clock() { clearTimeout(this.wait); this.wait = setTimeout(() => this.fail('silent'), 15000); }
+    /** いまの線をやめて、新しい線でかけ直す。⚠️ 待つ時間も、はじめから数え直す（仲だちのサーバーとのやりとりが遅いだけのとき、かけ直したぶんだけ間に合わなくなる） */
     redial() {
         const c = this.conn, p = this.peer;
         clearTimeout(this.ring); this.conn = null; drop(c, 'close');
-        if (this.want && p && p.open && !p.disconnected && !p.destroyed) this.dial(p, this.want);
+        if (this.want && p && p.open && !p.disconnected && !p.destroyed) { this.clock(); this.dial(p, this.want); }
     }
     fail(why) {
         const w = this.want;

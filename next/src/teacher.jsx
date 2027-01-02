@@ -17,7 +17,7 @@ const TeacherAuthModal = ({ isOpen, onClose, onSubmit }) => {
 
 /* ---- 赤ペンを書く ---- */
 const KINDS = [['fix', 'なおす', 'bi-pencil'], ['ask', '問いかけ', 'bi-question-lg'], ['good', 'よいところ', 'bi-star-fill']];
-/** pen: { id（直すとき）, start, end, kind, text } */
+/** pen: { work（どの作品のものか）, id（直すとき）, start, end, kind, text } */
 const MarkEditor = ({ pen, onChange, content, phrases, onKeepPhrase, onSave, onCancel, onDelete, wide }) => {
     const box = useRef(null);
     // 指で使う端末では、ソフトキーボードがいきなり出て用紙がかくれないように、欄をおすまで待つ
@@ -40,7 +40,7 @@ const MarkEditor = ({ pen, onChange, content, phrases, onKeepPhrase, onSave, onC
                 <Btn label="おわりを1字前へ" disabled={back(pen.end) <= pen.start} onClick={() => onChange({ end: back(pen.end) })} className="!px-2"><i className="bi bi-chevron-left" aria-hidden="true"></i></Btn>
                 <Btn label="おわりを1字後ろへ" onClick={() => onChange({ end: next(pen.end) })} className="!px-2"><i className="bi bi-chevron-bar-right" aria-hidden="true"></i></Btn>
             </div>
-            <textarea ref={box} rows={2} value={pen.text} onChange={e => onChange({ text: e.target.value })} aria-label="児童に見せるコメント" placeholder={pen.kind === 'good' ? '例：ようすが、よく伝わってくるよ！' : pen.kind === 'ask' ? '例：そのとき、どんな気持ちだった？' : '例：漢字で書けるかな？'}
+            <textarea ref={box} rows={2} maxLength={WORDS_MAX} value={pen.text} onChange={e => onChange({ text: e.target.value })} aria-label="児童に見せるコメント" placeholder={pen.kind === 'good' ? '例：ようすが、よく伝わってくるよ！' : pen.kind === 'ask' ? '例：そのとき、どんな気持ちだった？' : '例：漢字で書けるかな？'}
                 onKeyDown={e => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && text) { e.preventDefault(); onSave(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); } }} className="field leading-relaxed resize-y" />
             <details className="group kb-hide" open={wide && !pen.id}>
                 <summary className="min-h-[48px] flex items-center gap-1 cursor-pointer text-sm font-bold text-slate-700"><i className="bi bi-chevron-right transition-transform group-open:rotate-90" aria-hidden="true"></i>いつもの言葉から選ぶ</summary>
@@ -92,7 +92,7 @@ const MarksPanel = ({ draft, marks, on, onPickMark, onEdit, onNote, onStamp, onG
             {!editor && <div className="shrink-0 border-t border-slate-300 bg-slate-50 p-3 space-y-2">
                 <div className="flex items-end gap-2">
                     <label className="flex-1 min-w-0 text-sm font-bold text-slate-800">ひとこと
-                        <textarea rows={2} value={note} onChange={e => typeNote(e.target.value)} onBlur={flush} placeholder="作品ぜんたいへの言葉（返すと、児童に見えます）" className="field mt-1 leading-relaxed resize-y !font-normal block" />
+                        <textarea rows={2} maxLength={WORDS_MAX} value={note} onChange={e => typeNote(e.target.value)} onBlur={flush} placeholder="作品ぜんたいへの言葉（返すと、児童に見えます）" className="field mt-1 leading-relaxed resize-y !font-normal block" />
                     </label>
                     <Btn aria-expanded={more} label="ひとことの例を出す" icon="bi-chat-quote" onClick={() => setMore(v => !v)} />
                 </div>
@@ -156,7 +156,9 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const [tab, setTab] = useState('submitted'), [q, setQ] = useState(''), [more, setMore] = useState(false);
     const [only, setOnly] = useState({ klass: '', sort: 'new', from: '', to: '' });
     const [view, setView] = useState('paper'), [side, setSide] = useState('paper'), [detail, setDetail] = useState(false);
-    const [pen, setPen] = useState(null), [on, setOn] = useState(null);
+    const [penBox, setPen] = useState(null), [on, setOn] = useState(null);
+    // 書いている赤ペンは、その作品を開いているあいだだけ出す（ほかの子の作品に、入ってしまわないように）
+    const pen = penBox && penBox.work === sel ? penBox : null, penNow = useRef(null);
     const [open, setOpen] = useState(null);                         // 開いている窓：board | class | show | settings | keys | shelf
     // 本だなの決まり・ひらいているか（ひらくのは、このタブのあいだだけ。つぎの授業は、しまったところから始まる）・先生が読んでいる本
     const [rule, setRule] = useState(() => normalizeLibraryRule(load(LIBRARY_KEY, null))), [isOn, setIsOn] = useState(() => !!tabGet(LIBRARY_OPEN_KEY)), [reading, setReading] = useState(null), [bookAt, setBookAt] = useState(0);
@@ -186,7 +188,7 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const mails = useRef(new Map()), owed = useRef(new Map()), asks = useRef(new Turns(8)), gives = useRef(new Turns(12)), readers = useRef(new Map());
     const shelfNow = useRef(null); shelfNow.current = { rule, isOn };
     /** その端末に渡してよい絵か：その子の作品の絵か、ひらいている本だなの絵 */
-    const mayGive = (key, id) => now.current.db.some(d => (d.clientId === key || (shelfNow.current.isOn && isOut(d))) && (d.pics || NONE).some(p => p.pic === id));
+    const mayGive = (key, id) => now.current.db.some(d => (d.pics || NONE).some(p => p.pic === id) && ((shelfNow.current.isOn && isOut(d)) || near(d).includes(key)));
     const mailOf = (key) => {
         let m = mails.current.get(key);
         if (!m) {
@@ -216,7 +218,16 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     useEffect(() => { const t = setInterval(() => { for (const o of owed.current.values()) host.send(o.key, { type: 'part', id: o.id, left: o.left.size }); }, 3000); return () => { clearInterval(t); for (const m of mails.current.values()) m.stop(); }; }, []); // eslint-disable-line
 
     /* ---- みんなの本だな ---- */
-    const sendShelf = (key) => { const { rule: r, isOn: on1 } = shelfNow.current; host.send(key, { type: 'books', open: on1, say: r.say, list: on1 ? outWorks(now.current.db).map(d => cardOf(d, r, key)) : [] }); };
+    /** 本だなの目次を、児童の端末へ送る。changed … 「自分の本」の印が、前に送ったときと変わった端末にだけ（だれも何もさわらなくても、書いた端末がしばらくいなくなると、変わる） */
+    const sendShelf = (keys, changed) => {
+        const { rule: r, isOn: on1 } = shelfNow.current, works = on1 ? outWorks(now.current.db).map(d => [d, near(d)]) : [];
+        for (const key of keys) {
+            const g = host.guests.get(key), own = works.filter(([, to]) => to.includes(key)).map(([d]) => d.pub.id).join();
+            if (!g || (changed && (g.own === undefined || g.own === own))) continue;
+            g.own = own;
+            host.send(key, { type: 'books', open: on1, say: r.say, list: works.map(([d, to]) => cardOf(d, r, to.includes(key))) });
+        }
+    };
     /** 感想が変わったとき：読んでいる人には中身を、ほかの人には数だけを送る。書いた人の端末にも返す */
     const spread = (d) => {
         if (shelfNow.current.isOn && isOut(d)) { const list = voicesOf(d, shelfNow.current.rule.names); for (const g of host.guests.values()) host.send(g.key, { type: 'voices', id: d.pub.id, n: list.length, ...(readers.current.get(g.key) === d.pub.id ? { voices: list } : {}) }); }
@@ -268,14 +279,26 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         return ok && !over;
     };
     const drain = () => { clearTimeout(inTimer.current); inTimer.current = 0; const list = inbox.current; inbox.current = []; if (list.length) takeIn(list, true); for (const d of list) wantPics(d.clientId, d); };
-    /** 児童の端末へ送る。前の版の端末は、届いた作品で手もとの文を置きかえてしまうので、書いている途中のものには、返すとき（force）まで送らない */
-    const tell = (d, force) => {
-        const old = host.versionOf(d.clientId) < 2, x = forStudent(d, shelfNow.current.rule.names);
-        if (!d.clientId || (!force && old && d.status !== 'submitted')) return false;
-        return host.send(d.clientId, { type: 'return', data: old ? { ...x, updatedTimestamp: Math.max(d.updatedTimestamp || 0, d.teacherAt || 0) } : x });
+    /** 児童の端末 key へ送る。前の版の端末は、届いた作品で手もとの文を置きかえてしまうので、書いている途中のものには、返すとき（force）まで送らない */
+    const tellTo = (key, d, force) => {
+        const old = host.versionOf(key) < 2, x = forStudent(d, shelfNow.current.rule.names);
+        if (!force && old && d.status !== 'submitted') return false;
+        if (!host.send(key, { type: 'return', data: old ? { ...x, updatedTimestamp: Math.max(d.updatedTimestamp || 0, d.teacherAt || 0) } : x })) return false;
+        const { works, times } = host.guests.get(key) || {}, w = works && works.get(x.id);
+        if (w) w.at = penTime(d);
+        if (times) times.set(x.id, teacherTime(d));
+        return true;
     };
+    /** 作品を届ける端末（sync.js の devicesOf）。はじめの 1 つは、書いた端末 */
+    const online = () => Array.from(host.guests.values()).filter(g => g.conn.open), away = (key) => host.away(key);
+    const near = (d) => devicesOf(d, now.current.db, online(), away);
+    /** → どれかの端末に届いたか */
+    const tell = (d, force) => near(d).map(key => tellTo(key, d, force)).some(Boolean);
+    /** list … [[端末の番号, 作品, 返したものか], …] を届けて、返したものの数を知らせる */
+    const bring = (list) => { const n = list.filter(([key, d, back]) => tellTo(key, d, true) && back).length; if (n) toast(`返した作品 ${n}件を、つながった児童に届けました`, 'info'); };
     const { room, guests, host, open: openRoom, close: closeRoom } = useRoom({
         hello: () => ({ type: 'room', v: LINK_VERSION, hi: true, ...klass }),
+        onBeat: () => { bring(owing(now.current.db, online(), away)); sendShelf(host.guests.keys(), true); },
         onRoom: (r) => {
             if (r.state === 'open' && r.changed) toast(`前と同じあいことばが使えなかったので、新しくなりました：${formatRoomCode(r.code)}`, 'info');
             else if (r.state === 'off' && r.why === 'browser') { setOpen(o => (o === 'board' ? null : o)); toast('このブラウザでは、部屋を開けません。Chrome・Edge・Safari で開いてください。', 'error'); }
@@ -284,7 +307,7 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         onMessage: (m, g) => {
             if (mailOf(g.key).receive(m)) return;
             if (m.type === 'submission' && m.data && str(m.data.id)) {
-                const d = { ...admitWork(m.data), clientId: g.key };
+                const d = admitLive(m.data, g.key);
                 if (d.status !== 'submitted') { inbox.current.push(d); if (!inTimer.current) inTimer.current = setTimeout(drain, 250); return; }
                 drain();
                 // しまい終わってから「受けとった」と返す。しまえていないのに返すと、児童の画面では提出ずみなのに、このタブを閉じたら消えてしまう
@@ -292,17 +315,16 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                 const work = `${g.key} ${d.id}`, o = { key: g.key, id: d.id, at: d.updatedTimestamp || 0, left: new Set(), lost: 0, full: false };
                 wantPics(g.key, d).then(ids => { o.left = new Set(ids); owed.current.set(work, o); settle(work); });
             } else if (m.type === 'sync_request') {
-                const v2 = m.teacherInfo && typeof m.teacherInfo === 'object', info = m.draftsInfo || {};
-                let n = 0;
-                for (const d of now.current.db) if (d.clientId === g.key) {
-                    const mineAt = teacherTime(d), id = d.sourceId || d.id;
-                    const need = v2 ? mineAt > (m.teacherInfo[id] || 0) : isReturned(d) && Math.max(d.updatedTimestamp || 0, mineAt) > (info[id] || 0);
-                    if (need && tell(d, isReturned(d)) && isReturned(d)) n++;
-                }
-                if (n) toast(`返した作品 ${n}件を、つながった児童に届けました`, 'info');
+                const info = m.draftsInfo || {};
+                // 前の版の児童の端末は、持っている作品（works）を知らせてこない（書いた端末のほかには、送らない）
+                g.works = m.works ? worksOf(m.works) : undefined; g.times = m.teacherInfo && typeof m.teacherInfo === 'object' ? timesOf(m.teacherInfo) : undefined; host.tell();
+                bring(now.current.db.filter(d => {
+                    const id = d.sourceId || d.id;
+                    return near(d).includes(g.key) && (g.times ? lacks(d, g.times.get(id), g.works && g.works.get(id)) : isReturned(d) && Math.max(d.updatedTimestamp || 0, teacherTime(d)) > (info[id] || 0));
+                }).map(d => [g.key, d, isReturned(d)]));
                 mailOf(g.key).again();
-                wantPics(g.key, ...now.current.db.filter(d => d.clientId === g.key));
-                sendShelf(g.key);
+                wantPics(g.key, ...now.current.db.filter(d => near(d).includes(g.key)));
+                sendShelf([g.key]);
             } else if (m.type === 'read') {
                 const id = str(m.id, 60), d = id && isOn && outWorks(now.current.db).find(x => x.pub.id === id);
                 readers.current.set(g.key, d ? id : '');
@@ -313,19 +335,21 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                 const r = addVoice(d, { id: m.id, text: m.text, ...writerOf(now.current.db, g.key, m.name), from: g.key }, rule);
                 if (r.d) { setOne(r.d); if (r.how === 'shown') spread(r.d); }
                 host.send(g.key, { type: 'said', id: m.id, how: r.how });
-            } else if (m.type === 'got') { const d = now.current.db.find(x => (x.sourceId || x.id) === m.id && x.clientId === g.key); if (d) setDb(upsert(now.current.db, { ...d, gotAt: Date.now() }), true); }
+            } else if (m.type === 'got') { const d = now.current.db.find(x => (x.sourceId || x.id) === m.id && near(x).includes(g.key)); if (d) setDb(upsert(now.current.db, { ...d, gotAt: Date.now() }), true); }
         },
     });
-    const live = useMemo(() => new Set(guests.map(g => g.key)), [guests]);
+    // live … いまつながっている児童の作品（赤ペンも返却も、すぐに届く）   linked … いまつながっている端末
+    const live = useMemo(() => new Set(db.filter(d => near(d).some(key => host.has(key))).map(d => d.id)), [db, guests]), linked = useMemo(() => new Set(guests.map(g => g.key)), [guests]); // eslint-disable-line
     // いなくなった児童の、絵の係を片づける
-    useEffect(() => { for (const [key, m] of mails.current) if (!live.has(key)) { m.stop(); mails.current.delete(key); readers.current.delete(key); for (const [work, o] of owed.current) if (o.key === key) owed.current.delete(work); } }, [live]);
+    useEffect(() => { for (const [key, m] of mails.current) if (!linked.has(key)) { m.stop(); mails.current.delete(key); readers.current.delete(key); for (const [work, o] of owed.current) if (o.key === key) owed.current.delete(work); } }, [linked]);
     // 本だなの中身が変わったら、みんなに知らせる（感想の数だけが変わったときは、spread が送っている）
     const shelfSign = useMemo(() => JSON.stringify([isOn, rule, isOn ? outWorks(db).map(d => ({ ...cardOf(d, rule), voices: 0, content: d.content })) : 0]), [db, rule, isOn]), sentSign = useRef(shelfSign);
     useEffect(() => {
         if (sentSign.current === shelfSign) return undefined;
         const t = setTimeout(() => {
             sentSign.current = shelfSign;
-            for (const g of host.guests.values()) { sendShelf(g.key); const id = readers.current.get(g.key), d = id && isOn && outWorks(now.current.db).find(x => x.pub.id === id); if (id) host.send(g.key, { type: 'book', id, book: d ? toBook(d, rule) : null }); }
+            sendShelf(host.guests.keys());
+            for (const g of host.guests.values()) { const id = readers.current.get(g.key), d = id && isOn && outWorks(now.current.db).find(x => x.pub.id === id); if (id) host.send(g.key, { type: 'book', id, book: d ? toBook(d, rule) : null }); }
         }, 200);
         return () => clearTimeout(t);
     }, [shelfSign]); // eslint-disable-line
@@ -345,11 +369,12 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     // 選んだ作品。見えている順（印刷や文集も、この順になる）
     const picked = [...rows, ...db.filter(d => !rows.includes(d))].filter(d => checked.has(d.id));
     // くらべる印（返したあとで、本文が変わったか）
-    const changed = useMemo(() => { const m = {}; for (const d of db) if (d.correction || d.returnedText) { const b = lastSeenText(d); m[d.id] = !!b && b !== d.content; } return m; }, [db]);
+    const rewritten = (d) => { const b = d.correction || d.returnedText ? lastSeenText(d) : ''; return !!b && b !== d.content; };
+    const changed = useMemo(() => Object.fromEntries(db.map(d => [d.id, rewritten(d)])), [db]);
 
     const cur = db.find(d => d.id === sel) || null;
     const marks = useMemo(() => (cur ? marksOf(cur) : NONE), [cur && cur.correction, cur && cur.content]);
-    const choose = (id) => { const d = get(id); closePen(); setSel(id); setOn(null); setSide('paper'); setDetail(true); setBookAt(0); if (d) setView(v => (listOf(d) === 'submitted' && changed[id] && d.returnedAt ? 'diff' : v === 'book' ? 'book' : 'paper')); };
+    const choose = (id) => { const d = get(id); closePen(); setSel(id); setOn(null); setSide('paper'); setDetail(true); setBookAt(0); if (d) setView(v => (listOf(d) === 'submitted' && rewritten(d) && d.returnedAt ? 'diff' : v === 'book' ? 'book' : 'paper')); };
     const move = (step) => { const i = rows.findIndex(d => d.id === sel), next = rows[i < 0 ? 0 : i + step]; if (next) choose(next.id); };
     // 広い画面では、はじめの 1 つを開いておく
     useEffect(() => { if (!hidden && mid && !cur && rows.length) { setSel(rows[0].id); setView(changed[rows[0].id] && rows[0].returnedAt ? 'diff' : 'paper'); } }, [hidden, mid, rows, cur]); // eslint-disable-line
@@ -363,12 +388,15 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         const text = cur.content, [x] = getAdjustedCorrections(pen.base, text, [{ start: pen.start, end: pen.end }]), start = Math.min(x.start, Math.max(0, text.length - 1));
         setPen({ ...pen, start, end: Math.max(x.end, Math.min(text.length, start + 1)), base: text });
     }, [pen, cur && cur.content]); // eslint-disable-line
+    // 知らせの「見る」「つぎの作品」をおしたときに動くのは、知らせが出たときの関数。いま書いている赤ペンは、かならずここから読む
+    penNow.current = { pen, marks };
     /** 赤ペンを書く欄を閉じる。書きかけの言葉があったら、もどせるようにする */
     const closePen = () => {
-        if (!pen) return;
-        const id = sel, back = pen, text = pen.text.trim(), old = marks.find(m => m.id === pen.id);
-        setPen(null);
-        if (text && !(old && cleanComment(old.comment).trim() === text)) toast('書きかけの赤ペンを閉じました', 'info', { label: 'もどす', run: () => { if (!get(id)) return; setSel(id); setView('paper'); setSide('paper'); setDetail(true); setPen(back); } });
+        const { pen: back, marks: all } = penNow.current;
+        if (!back) return;
+        const text = back.text.trim(), old = all.find(m => m.id === back.id);
+        setPen(null); penNow.current = { pen: null, marks: all };
+        if (text && !(old && cleanComment(old.comment).trim() === text)) toast('書きかけの赤ペンを閉じました', 'info', { label: 'もどす', run: () => { if (!get(back.work)) return; closePen(); setSel(back.work); setView('paper'); setSide('paper'); setDetail(true); setPen(back); } });
     };
     const savePen = () => {
         const c = pen.text.trim();
@@ -382,18 +410,18 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         setMarks(id, items => items.filter(x => x.id !== pen.id)); setPen(null); setOn(null);
         toast('赤ペンを消しました', 'success', { label: 'もどす', run: () => setMarks(id, items => [...items, gone]) });
     };
-    const editPen = (m) => { closePen(); setOn(m.id); setView('paper'); setSide('paper'); setPen({ id: m.id, start: m.start, end: m.end, kind: m.kind, text: cleanComment(m.comment), base: cur.content }); };
+    const editPen = (m) => { closePen(); setOn(m.id); setView('paper'); setSide('paper'); setPen({ work: cur.id, id: m.id, start: m.start, end: m.end, kind: m.kind, text: cleanComment(m.comment), base: cur.content }); };
     const changePen = (v) => setPen(p => ({ ...p, ...v }));
     const keepPhrase = (kind, w) => { const n = { ...phrases, [kind]: [w, ...phrases[kind]].slice(0, 40) }; setPhrases(n); save(PHRASES_KEY, n); toast('いつもの言葉に加えました'); };
-    const touch = (id, patch) => { const d = get(id); if (d) setOne({ ...d, ...patch, teacherAt: Date.now() }); };
+    const touch = (id, patch) => { const d = get(id); if (d) setOne({ ...d, ...patch, teacherAt: touchTime(d) }); };
 
     /* ---- 返す ---- */
     const give = (ids, status) => {
-        let near = 0, shown = 0;
+        let got = 0, shown = 0;
         const list = now.current.db.map(d => { if (!ids.includes(d.id)) return d; const x = giveBack(d, status, marksOf(d)); if (isOut(x) && !isOut(d)) shown++; return x; });
         const ok = setDb(list);
-        for (const d of list) if (ids.includes(d.id) && tell(d, true)) near++;
-        const what = status === 'completed' ? '「完了」にしました' : '「再提出」で返しました', far = ids.length - near;
+        for (const d of list) if (ids.includes(d.id) && tell(d, true)) got++;
+        const what = status === 'completed' ? '「完了」にしました' : '「再提出」で返しました', far = ids.length - got;
         const next = ids.length === 1 && rows.filter(d => d.id !== ids[0])[Math.min(Math.max(0, rows.findIndex(d => d.id === ids[0])), rows.length - 2)];
         toast(`${ids.length > 1 ? `${ids.length}件を` : ''}${what}${shown ? '。本だなにも、また出ました' : ''}${far ? `。${ids.length > 1 ? `${far}件は、` : ''}児童がつながったときに届きます` : ''}${ok ? '' : '。ただし、この端末にはしまえていません'}`, ok ? 'success' : 'error', next ? { label: 'つぎの作品', run: () => choose(next.id) } : undefined);
     };
@@ -418,9 +446,11 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
         const works = [];
         for (const { pack } of packs) {
             const head = (pack && pack.head) || {}, data = (pack && pack.data) || {}, drafts = pack ? pack.drafts.filter(isWork) : [];
-            if (head.kind === 'backup' || Array.isArray(data.drafts)) {       // 控え（data のほうは、オンライン原稿用紙 Pro の控え）
-                const r = mergeLists(all, drafts.map(admitDraft));
-                all = r.list; added += r.added; renewed += r.renewed;
+            // kid … 児童の端末で、作品をぜんぶファイルにしたもの。1 つずつ、だれの作品かを確かめて足す。ごみ箱のものは入れない
+            const many = Array.isArray(data.drafts), kid = (head.kind || data.kind) === 'work' && (many || drafts.length > 1);
+            if (head.kind === 'backup' || many || kid) {       // 控え（data のほうは、オンライン原稿用紙 Pro のもの）
+                const r = mergeLists(all, drafts.filter(d => !(kid && d.deletedAt)).map(kid ? x => admitWork(x) : admitDraft), kid);
+                all = r.list; added += r.added; renewed += r.renewed; same += r.same;
                 const said = head.phrases || data.phrases;
                 if (said && typeof said === 'object') { const n = {}; for (const [k] of KINDS) n[k] = Array.from(new Set([...phrases[k], ...(Array.isArray(said[k]) ? said[k].filter(x => typeof x === 'string').map(x => x.slice(0, 300)) : [])])).slice(0, 40); setPhrases(n); save(PHRASES_KEY, n); }
                 // 本だなの決まりは、この端末でまだ決めていないときだけ。「名前を出さない」が、端末を替えただけで「出す」にもどらないように。「すぐに出す」は写さない（先生が、自分でえらぶ）
@@ -484,7 +514,7 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
     const editor = pen && cur && <MarkEditor wide={wide} pen={pen} onChange={changePen} content={cur.content} phrases={phrases} onKeepPhrase={keepPhrase} onSave={savePen} onCancel={closePen} onDelete={deletePen} />;
     const size = cur && sheetsOf(parseGenkoPaper(cur.title, cur.class, cur.name, cur.content, paper).used, linesPerPageOf(paper.charsPerLine));
     const sent = !cur ? null : isReturned(cur)
-        ? <><i className={`bi ${cur.gotAt ? 'bi-check-circle-fill text-emerald-700' : 'bi-send'} mr-1`} aria-hidden="true"></i>{ago(cur.returnedAt || cur.updatedTimestamp)}に返しました{cur.gotAt ? '（児童に届いています）' : live.has(cur.clientId) ? '' : '（つながったときに届きます）'}</>
+        ? <><i className={`bi ${cur.gotAt ? 'bi-check-circle-fill text-emerald-700' : 'bi-send'} mr-1`} aria-hidden="true"></i>{ago(cur.returnedAt || cur.updatedTimestamp)}に返しました{cur.gotAt ? '（児童に届いています）' : live.has(cur.id) ? '' : '（つながったときに届きます）'}</>
         : listOf(cur) === 'draft' ? <><i className="bi bi-pencil mr-1" aria-hidden="true"></i>児童が書いている途中です（{ago(cur.updatedTimestamp)}）</> : null;
     const roomItems = [
         { icon: 'bi-fullscreen', text: '大きく映す', run: () => setOpen('board') },
@@ -575,7 +605,7 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                                     <label className="shrink-0 w-12 flex items-center justify-center cursor-pointer"><input type="checkbox" checked={checked.has(d.id)} onChange={() => setChecked(c => { const n = new Set(c); if (!n.delete(d.id)) n.add(d.id); return n; })} aria-label={`${d.name || '名前なし'}の作品を選ぶ`} className="w-5 h-5 accent-rose-700 cursor-pointer" /></label>
                                     <button type="button" onClick={() => choose(d.id)} className="flex-1 min-w-0 py-2 pr-2 text-left hover:bg-rose-50/60">
                                         <span className="flex items-center gap-1.5">
-                                            {live.has(d.clientId) && <i className="shrink-0 w-2.5 h-2.5 rounded-full bg-emerald-600" role="img" aria-label="つながっています"></i>}
+                                            {live.has(d.id) && <i className="shrink-0 w-2.5 h-2.5 rounded-full bg-emerald-600" role="img" aria-label="つながっています"></i>}
                                             <b className="min-w-0 truncate text-slate-900">{d.name || '名前なし'}</b><span className="shrink-0 max-w-[6rem] truncate text-sm text-slate-600">{d.class}</span>
                                             <span className="ml-auto shrink-0">{tab === 'all' ? <StatusChip draft={d} plain /> : <span className="text-xs text-slate-600">{ago(d.updatedTimestamp)}</span>}</span>
                                         </span>
@@ -634,7 +664,7 @@ const TeacherApp = ({ hidden, settings, setSettings, toast, print, printTarget, 
                         <div className="flex-1 min-h-0 flex">
                             {(wide || side === 'paper') && (view === 'book' ? <BookStage d={cur} at={bookAt} onAt={setBookAt} className="flex-1 bg-emerald-50"><Btn icon="bi-arrows-fullscreen" label="大きく読む・感想を見る" onClick={() => setReading(cur.id)} /><Btn icon="bi-printer" label="本の形で印刷する" onClick={() => printWorks([cur], { book: true })} /></BookStage> : view === 'paper' ? (
                                 <PaperPane draft={cur} settings={paper} marks={marks} showDone on={pen ? pen.id : on} look={pen ? pen.start : (marks.find(m => m.id === on) || { start: null }).start} pick={pen ? [pen.start, pen.end] : null} label={`${cur.name}さんの原稿用紙`}
-                                    onPick={(start, end) => { const p = pen && !pen.id ? pen : null; if (!p) closePen(); setOn(null); setPen({ kind: pen ? pen.kind : 'fix', text: p ? p.text : '', start, end, base: cur.content }); }}
+                                    onPick={(start, end) => { const p = pen && !pen.id ? pen : null; if (!p) closePen(); setOn(null); setPen({ work: cur.id, kind: pen ? pen.kind : 'fix', text: p ? p.text : '', start, end, base: cur.content }); }}
                                     onMark={pen && !pen.id && pen.text.trim() ? undefined : m => { if (!wide) { editPen(m); return; } closePen(); setOn(m.id); }} className="flex-1">
                                     {!wide && editor && <div className="absolute inset-x-0 bottom-0 z-20 p-1.5 max-h-full overflow-y-auto">{editor}</div>}
                                 </PaperPane>

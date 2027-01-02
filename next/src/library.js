@@ -32,17 +32,19 @@ export const canPut = (d) => d.status === 'submitted' || d.status === 'completed
 export const shelfState = (d) => (!d || !d.pub ? '' : !canPut(d) ? 'redo' : d.pub.seen === lookKey(d) ? 'out' : 'again');
 export const isOut = (d) => shelfState(d) === 'out';
 export const outWorks = (db) => db.filter(isOut).sort((a, b) => a.pub.at - b.pub.at);
+/** 本だなのものを変えた時刻。先生が前にさわったどの時刻よりも、後にする（sync.js の touchTime と同じ。つぎにつないだときに、新しいものだと分かるように） */
+const shelfTime = (d, now) => Math.max(now, 1 + Math.max(d.shelfAt || 0, d.teacherAt || 0, d.returnedAt || 0));
 /** 出版する（本だなに出す・出し直す）・本だなから はずす。出し直しても、本の番号はそのまま（読んでいる子の画面が切れない） */
 export const publish = (d, now = Date.now()) => (isOut(d) ? d : setPub(d, { id: uuid(), at: now, ...d.pub, seen: lookKey(d) }, now));
-export const unpublish = ({ pub, ...d }, now = Date.now()) => (pub ? { ...d, pubAt: now, shelfAt: now } : d);
+export const unpublish = ({ pub, ...d }, now = Date.now()) => { const at = shelfTime(d, now); return pub ? { ...d, pubAt: at, shelfAt: at } : d; };
 /** 出版の印を、決めたものにする（出し入れを「もどす」とき） */
-export const setPub = (d, pub, now = Date.now()) => ({ ...d, pub, pubAt: now, shelfAt: now });
+export const setPub = (d, pub, now = Date.now()) => { const at = shelfTime(d, now); return { ...d, pub, pubAt: at, shelfAt: at }; };
 
 /** その本の、みんなに見せてよい感想 */
 export const voicesOf = (d, names = true) => (d.voices || []).filter((v) => v.ok).map((v) => ({ id: v.id, name: names ? v.name : '', text: v.text, at: v.at, ok: true }));
 const coverOf = (d) => (d.pics || []).filter((p) => p.page === 1);
-/** 本だなにならべる 1 さつぶん。key … 見る児童の端末の番号（自分の本に印をつけるため。番号は送らない） */
-export const cardOf = (d, rule, key) => ({ id: d.pub.id, title: d.title, name: rule.names ? d.name : '', look: bookOf(d), pics: coverOf(d), voices: (d.voices || []).filter((v) => v.ok).length, mine: !!key && d.clientId === key });
+/** 本だなにならべる 1 さつぶん。mine … 見る児童の本か（自分の本の印がつき、感想は書けない） */
+export const cardOf = (d, rule, mine = false) => ({ id: d.pub.id, title: d.title, name: rule.names ? d.name : '', look: bookOf(d), pics: coverOf(d), voices: (d.voices || []).filter((v) => v.ok).length, mine });
 /** 開いて読む 1 さつぶん */
 export const toBook = (d, rule) => ({ id: d.pub.id, title: d.title, name: rule.names ? d.name : '', content: d.content, at: d.pub.at, look: bookOf(d), pics: normalizePics(d.pics), voices: voicesOf(d, rule.names) });
 
@@ -73,12 +75,12 @@ export const addVoice = (d, { id, text, name, also, from }, rule, now = Date.now
     // いっぱいのときは、ことわる（古いものを押し出すと、1 人がたくさん書いて、友だちの感想を消せてしまう）
     if (rule.say === 'off' || !body || !str(id) || id.length > 60 || list.length >= VOICES_MAX || list.filter((v) => v.from === who).length >= SAY_EACH) return { how: 'no', d: null };
     const ok = rule.say === 'now' && !also;
-    return { how: ok ? 'shown' : 'wait', d: { ...d, voices: normalizeVoices([...list, { id, name: str(name, 40), also, text: body, at: now, ok, from: who }]), shelfAt: now } };
+    return { how: ok ? 'shown' : 'wait', d: { ...d, voices: normalizeVoices([...list, { id, name: str(name, 40), also, text: body, at: now, ok, from: who }]), shelfAt: shelfTime(d, now) } };
 };
 /** 感想を、出す・消す・消したものをもどす */
-export const showVoice = (d, id, now = Date.now()) => ({ ...d, voices: (d.voices || []).map((v) => (v.id === id ? { ...v, ok: true } : v)), shelfAt: now });
-export const dropVoice = (d, id, now = Date.now()) => ({ ...d, voices: (d.voices || []).filter((v) => v.id !== id), dropped: normalizeDropped([...(d.dropped || []), id]), shelfAt: now });
-export const undropVoice = (d, v, now = Date.now()) => ({ ...d, voices: normalizeVoices([...(d.voices || []), v].sort((a, b) => a.at - b.at)), dropped: (d.dropped || []).filter((id) => id !== v.id), shelfAt: now });
+export const showVoice = (d, id, now = Date.now()) => ({ ...d, voices: (d.voices || []).map((v) => (v.id === id ? { ...v, ok: true } : v)), shelfAt: shelfTime(d, now) });
+export const dropVoice = (d, id, now = Date.now()) => ({ ...d, voices: (d.voices || []).filter((v) => v.id !== id), dropped: normalizeDropped([...(d.dropped || []), id]), shelfAt: shelfTime(d, now) });
+export const undropVoice = (d, v, now = Date.now()) => ({ ...d, voices: normalizeVoices([...(d.voices || []), v].sort((a, b) => a.at - b.at)), dropped: (d.dropped || []).filter((id) => id !== v.id), shelfAt: shelfTime(d, now) });
 /** まだ先生が見ていない感想 → [{ d, v }]（古いものから） */
 export const waitingVoices = (db) => db.flatMap((d) => (d.voices || []).filter((v) => !v.ok).map((v) => ({ d, v }))).sort((a, b) => a.v.at - b.v.at);
 

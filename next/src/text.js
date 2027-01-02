@@ -2,14 +2,14 @@
  *
  * 位置は、どれも本文の文字列の位置（UTF-16）で持つ。赤ペンの start・end も同じ。
  * 先頭の import と export は、検査から読むためのもの。組み立てるとき（tools/build.mjs）に外す。 */
-import { str } from './shape.js';
+import { str, WORDS_MAX } from './shape.js';
 
 /* ---- 赤ペンの位置 ---- */
 const MARKS_MAX = 500;                           // 1 つの作品に入れられる赤ペンの数
 /** 赤ペン 1 つの形をととのえる。ほかの端末やファイルから来たものに、字でないものが入っていると、画面を描けなくなって、まっ白になる */
 const tidyMark = (x, i) => {
     const at = (v) => (Number.isInteger(v) && v >= 0 ? v : 0), start = at(x.start);
-    return { id: str(x.id, 60) || `m${i}`, start, end: Math.max(start, at(x.end)), comment: str(x.comment, 1000), originalText: str(x.originalText, 2000), status: x.status === 'resolved' ? 'resolved' : 'active', ...(['fix', 'ask', 'good'].includes(x.kind) ? { kind: x.kind } : {}) };
+    return { id: str(x.id, 60) || `m${i}`, start, end: Math.max(start, at(x.end)), comment: str(x.comment, WORDS_MAX), originalText: str(x.originalText, 2000), status: x.status === 'resolved' ? 'resolved' : 'active', ...(['fix', 'ask', 'good'].includes(x.kind) ? { kind: x.kind } : {}) };
 };
 export const parseCorrectionData = (raw, fallbackText) => {
     let parsed = raw;
